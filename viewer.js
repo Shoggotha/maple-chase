@@ -1,13 +1,23 @@
 // Maple Chase lidar viewer. Ground: a coarse 2 m model of the whole property, swapped tile by tile
-// for the full 35 cm lidar (heights and shading) near the camera. Canopy and low growth float above it.
+// for the full 35 cm lidar (heights and shading) near the camera. Tree tops float above it.
 {
 const $ = id => document.getElementById(id);
 const TEX_W = 2240, TEX_H = 4096, CELL = 0.35;
 const PLACES = [];
-let trailOff = {}; try { trailOff = JSON.parse(localStorage.getItem("mc-trails") || "{}") || {}; } catch (e) {}
-const state = { exag: 1, canopyOp: 0.75, lowOp: 0.85,
-  layers: { trails: true, possible: true, walls: false, streams: false, property: true, mask: true, contours: false, trees: false, grass: false, canopy: false, low: false, buildings: true, pins: true } };
-try { const s = JSON.parse(localStorage.getItem("mc-layers") || "{}"); for (const k in state.layers) if (k in s) state.layers[k] = s[k]; } catch (e) {}
+// settings: a first visit starts from these defaults (summer photo, every trail, the property line and place names, hills
+// stretched 1.5×, trees off). Every change after that is saved in this browser and comes back on the next visit.
+const DEFAULTS = { ground: "u", exag: 1.5, treeOp: 0, trailOff: {},
+  layers: { trails: true, possible: true, walls: false, streams: false, property: true, contours: false, pins: true } };
+let saved = {}; try { saved = JSON.parse(localStorage.getItem("mc-settings") || "{}") || {}; } catch (e) {}
+try { for (const k of ["mc-layers", "mc-trails", "mc-open", "mc-ground"]) localStorage.removeItem(k); } catch (e) {}
+const trailOff = { ...DEFAULTS.trailOff, ...(saved.trailOff || {}) };
+const state = { exag: 1, treeOp: typeof saved.treeOp === "number" ? saved.treeOp : DEFAULTS.treeOp,
+  layers: { ...DEFAULTS.layers, mask: true, buildings: true } };
+for (const k in DEFAULTS.layers) if (saved.layers && typeof saved.layers[k] === "boolean") state.layers[k] = saved.layers[k];
+const wantExag = typeof saved.exag === "number" ? saved.exag : DEFAULTS.exag;
+const settings = { ground: saved.ground || DEFAULTS.ground };
+function saveSettings() { try { localStorage.setItem("mc-settings", JSON.stringify({ ground: settings.ground, exag: state.exag, treeOp: state.treeOp,
+  trailOff, layers: Object.fromEntries(Object.keys(DEFAULTS.layers).map(k => [k, state.layers[k]])) })); } catch (e) {} }
 
 async function fetchProgress(url, weight, done) {
   const r = await fetch(url, { cache: "no-cache" }); if (!r.ok) throw new Error(url + " " + r.status);
@@ -35,7 +45,7 @@ async function main() {
   // ground picture: the lidar shading, the NAIP summer photo (10 August 2025, 30 cm), the NAIP fall photo (6 November 2021, 60 cm)
   // or the 2024 leaf-off photo (30 cm, flown in early spring before the leaves), all cut to the same 35 cm tiles
   const GROUND = { lidar: ["lidar.jpg", "t"], w: ["photo_w.jpg", "w"], s: ["photo_s.jpg", "s"], u: ["photo_u.jpg", "u"] }, whole = { lidar: img };
-  let ground = "lidar"; try { const g = localStorage.getItem("mc-ground"); if (g in GROUND) ground = g; } catch (e) {}
+  let ground = settings.ground in GROUND ? settings.ground : "lidar";
   async function wholeFor(g) { if (!whole[g]) whole[g] = await createImageBitmap(await get(GROUND[g][0])); return whole[g]; }
   if (ground !== "lidar") { try { await wholeFor(ground); } catch (e) { ground = "lidar"; } }
   const W = map.width_m, Hm = map.height_m, [nx, ny] = map.grid, st = map.step_m, TM = TL.tile_m, TP = TL.tile_px;
@@ -59,8 +69,6 @@ async function main() {
   // ---- map drawing, shared by the whole-property texture and each 35 cm tile ----
   const col = name => map.colours[name] || (/driveway/i.test(name) ? "#3c3c3c" : "#e6007e");
   const L = map.lines, isPossible = t => t.name === "possible trail", MM = 6;  // canvas pixels per print millimetre on the whole-property texture (the print widths, scaled up to read on a screen)
-  const OVER = { trees: "treecover.png", grass: "grassshrub.png" }, overImg = {};
-  async function need(k) { if (!overImg[k]) overImg[k] = await createImageBitmap(await get(OVER[k])); }
   function paint(g, w, h, ox, on, sx, sy, base, k) {
     const X = x => (x - ox) * sx, Y = y => (Hm - y - on) * sy;
     g.setLineDash([]); g.drawImage(base, 0, 0, w, h);
@@ -70,8 +78,6 @@ async function main() {
       for (const c of extra.contours) if (c.i === idx) { const p = c.p; g.moveTo(X(p[0]), Y(p[1])); for (let q = 2; q < p.length; q += 2) g.lineTo(X(p[q]), Y(p[q + 1])); }
       g.stroke();
     }
-    for (const o of ["grass", "trees"]) if (lay[o] && overImg[o]) { const im = overImg[o], fx = im.width / W, fy = im.height / Hm;
-      g.drawImage(im, ox * fx, on * fy, w / sx * fx, h / sy * fy, 0, 0, w, h); }
     if (lay.mask) {  // tint outside the property, the print map's brown a little stronger to read on grey
       g.beginPath(); g.rect(0, 0, w, h);
       for (const poly of extra.property) for (const ring of poly) ring.forEach(([x, y], q) => q ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y)));
@@ -181,11 +187,10 @@ async function main() {
   function repaint() {
     paint(cg, TEX_W, TEX_H, 0, 0, TEX_W / W, TEX_H / Hm, whole[ground] || img, 1); ctex.needsUpdate = true;
     for (const t of tiles) if (t.fine) paintTile(t);
-    try { localStorage.setItem("mc-layers", JSON.stringify(state.layers)); } catch (e) {}
   }
 
-  // ---- canopy and low growth: their own see-through surfaces above the ground (2023 first-return lidar, 1 m) ----
-  let veg = null, canopy = null, low = null;
+  // ---- tree tops: a see-through surface above the ground (2023 first-return lidar, 1 m) ----
+  let veg = null, canopy = null;
   async function loadVeg() {
     if (veg) return;
     const [cp, colBm] = await Promise.all([get("canopy_1m.png").then(pixels), get("canopy_colour_1m.jpg").then(b => createImageBitmap(b))]);
@@ -207,47 +212,16 @@ async function main() {
     geo.setAttribute("color", new THREE.BufferAttribute(cols, 3)); geo.setIndex(new THREE.BufferAttribute(idx, 1));
     canopy = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, side: THREE.DoubleSide }));
     canopy.userData = { top: Float32Array.from(top), gnd: Float32Array.from(gnd) };
-    // low growth: a surface like the canopy's, from the 1 m cells where the lidar found growth 0.5 to 3 m tall. Most of those cells
-    // stand alone, so each one spreads to its neighbours with falling height and the result is smoothed once: single stems become
-    // soft mounds and thickets become blotches. Cells just outside a patch sit 5 cm above the ground, so each patch rises from it.
-    // Colour runs from pale green (low) to dark green (3 m).
-    const H0 = new Float32Array(w * h), D = new Float32Array(w * h), S = new Float32Array(w * h);
-    for (let k = 0; k < w * h; k++) H0[k] = cp.d[k * 4 + 2] * 0.02;
-    { const hb = buildings.find(b => b.name === "House");  // the lidar reads the patio furniture as growth; the yard model stands there instead
-      if (hb) { const t = hb.angle * Math.PI / 180, ct = Math.cos(t), sn = Math.sin(t);
-        for (const [u, v, r] of [[-5.5, 5, 7], [14, 21.6, 3.4]]) { const x = hb.ox + u * ct + v * sn, n = Hm - (hb.oy + u * sn - v * ct);
-          for (let j = Math.max(0, Math.floor((n - r) / B)); j <= Math.min(h - 1, Math.ceil((n + r) / B)); j++)
-            for (let i = Math.max(0, Math.floor((x - r) / B)); i <= Math.min(w - 1, Math.ceil((x + r) / B)); i++)
-              if (Math.hypot((i + .5) * B - x, (j + .5) * B - n) < r) H0[j * w + i] = 0; } } }
-    const nb = (i, j, f) => { for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) { const a = i + di, c = j + dj; if (a >= 0 && c >= 0 && a < w && c < h) f(c * w + a, di, dj); } };
-    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { let mx = 0; nb(i, j, (k, di, dj) => { const wt = di && dj ? 0.45 : di || dj ? 0.65 : 1; mx = Math.max(mx, H0[k] * wt); }); D[j * w + i] = mx; }
-    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { let sum = 0, n = 0; nb(i, j, k => { sum += D[k]; n++; }); S[j * w + i] = D[j * w + i] ? Math.max(D[j * w + i] * 0.6, sum / n) : 0; }
-    const lid = new Int32Array(w * h).fill(-1), lx = [], ln = [], lhh = [];
-    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const k = j * w + i; let hh = S[k];
-      if (!hh) { let near = false; nb(i, j, q => { if (S[q]) near = true; }); if (!near) continue; hh = 0.05; }
-      lid[k] = lx.length; lx.push((i + .5) * B); ln.push((j + .5) * B); lhh.push(hh); }
-    const li = [];
-    for (let j = 0; j < h - 1; j++) for (let i = 0; i < w - 1; i++) { const a = lid[j * w + i], b = lid[j * w + i + 1], c = lid[(j + 1) * w + i], d = lid[(j + 1) * w + i + 1];
-      if (a < 0 || b < 0 || c < 0 || d < 0 || (lhh[a] + lhh[b] + lhh[c] + lhh[d]) < 0.25) continue; li.push(a, c, b, b, c, d); }
-    const m = lx.length, lpos = new Float32Array(m * 3), lmeta = new Float32Array(m * 2), lcol = new Float32Array(m * 3);
-    for (let q = 0; q < m; q++) { lpos[q * 3] = lx[q] - W / 2; lpos[q * 3 + 2] = ln[q] - Hm / 2; lmeta[q * 2] = lhh[q]; lmeta[q * 2 + 1] = gAt(lx[q], ln[q]);
-      const t = Math.min(1, lhh[q] / 3); lcol[q * 3] = 0.52 - 0.44 * t; lcol[q * 3 + 1] = 0.72 - 0.47 * t; lcol[q * 3 + 2] = 0.16 - 0.1 * t; }
-    const lgeo = new THREE.BufferGeometry(); lgeo.setAttribute("position", new THREE.BufferAttribute(lpos, 3)); lgeo.setAttribute("color", new THREE.BufferAttribute(lcol, 3));
-    lgeo.setIndex(new THREE.BufferAttribute(new Uint32Array(li), 1));
-    low = new THREE.Mesh(lgeo, new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, side: THREE.DoubleSide })); low.userData = { meta: lmeta };
-    scene.add(canopy, low); veg = true; vegHeights(); vegLook();
+    scene.add(canopy); veg = true; vegHeights(); vegLook();
   }
   function vegHeights() {
     if (!veg) return; const e = state.exag;
     { const p = canopy.geometry.attributes.position.array, { top, gnd } = canopy.userData; for (let q = 0; q < top.length; q++) p[q * 3 + 1] = top[q] + gnd[q] * (e - 1);
       canopy.geometry.attributes.position.needsUpdate = true; canopy.geometry.computeVertexNormals(); canopy.geometry.computeBoundingSphere(); }
-    { const p = low.geometry.attributes.position.array, mt = low.userData.meta; for (let q = 0; q < mt.length / 2; q++) p[q * 3 + 1] = mt[q * 2 + 1] * e + mt[q * 2];
-      low.geometry.attributes.position.needsUpdate = true; low.geometry.computeVertexNormals(); low.geometry.computeBoundingSphere(); }
   }
   function vegLook() {
     if (!veg) return;
-    canopy.visible = state.layers.canopy; canopy.material.opacity = state.canopyOp; canopy.material.depthWrite = state.canopyOp > 0.97;
-    low.visible = state.layers.low; low.material.opacity = state.lowOp; low.material.depthWrite = state.lowOp > 0.97;
+    canopy.visible = state.treeOp > 0; canopy.material.opacity = state.treeOp; canopy.material.depthWrite = state.treeOp > 0.97;
   }
 
   // ---- buildings (house, cabin, barn, long building): roofs from the 2023 lidar surface at 35 cm, resampled on a 25 cm grid turned to line up with
@@ -457,7 +431,6 @@ async function main() {
   bldGroup.visible = state.layers.buildings;
 
   function setExag(e) { state.exag = e; coarseHeights(); for (const t of tiles) if (t.fine) fineHeights(t); vegHeights(); bldHeights(); }
-  for (const k in OVER) if (state.layers[k]) { try { await need(k); } catch (e) { state.layers[k] = false; } }
   repaint(); setExag(1);
 
   // ---- look-around camera: dragging turns the camera's own view in place; it stays where it is ----
@@ -544,7 +517,7 @@ async function main() {
   const mid = () => { const v = [...ptrs.values()]; return [(v[0].x + v[1].x) / 2, (v[0].y + v[1].y) / 2, Math.hypot(v[0].x - v[1].x, v[0].y - v[1].y)]; };
   function busy() { busyUntil = performance.now() + 350; lowRes(true); }
   el.addEventListener("contextmenu", e => e.preventDefault());
-  el.addEventListener("pointerdown", e => { el.setPointerCapture(e.pointerId); anim = null; closeHelp(); mapTouched(); show("places", false); vel.yaw = vel.pitch = 0; vel.slide.set(0, 0, 0); vel.t = 0;
+  el.addEventListener("pointerdown", e => { el.setPointerCapture(e.pointerId); anim = null; closeHelp(); mapTouched(); closeAll(); clearTimeout(tapTimer); vel.yaw = vel.pitch = 0; vel.slide.set(0, 0, 0); vel.t = 0;
     ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, slide: e.button === 2 || e.shiftKey }); tapStart = ptrs.size === 1 ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
     if (ptrs.size === 1 && (e.button === 2 || e.shiftKey)) startGrab(e.clientX, e.clientY);
     if (ptrs.size === 2) { pinch = mid(); startGrab(pinch[0], pinch[1]); } busy(); });
@@ -561,11 +534,24 @@ async function main() {
     if (ptrs.size === 1) { const [q] = ptrs.values(); grab = null; if (q.slide) startGrab(q.x, q.y); }
     pinch = ptrs.size === 2 ? mid() : null; if (ptrs.size) tapStart = null;
     if (!ptrs.size) { grab = null; if (performance.now() - vel.t > 60) { vel.yaw = vel.pitch = 0; vel.slide.set(0, 0, 0); } }
-    if (e.pointerType !== "mouse" && tapStart && Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) < 12 && performance.now() - tapStart.t < 300) {
-      const now = performance.now(); if (now - lastTap < 350) { flyTo(e.clientX, e.clientY); lastTap = 0; } else lastTap = now; }
+    if (tapStart && Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) < 12 && performance.now() - tapStart.t < 300) {
+      const now = performance.now(), cx = e.clientX, cy = e.clientY; clearTimeout(tapTimer);
+      if (e.pointerType !== "mouse" && now - lastTap < 350) { flyTo(cx, cy); lastTap = 0; }
+      else { lastTap = now; tapTimer = setTimeout(() => trailName(cx, cy), 360); } }
     tapStart = null; };
   el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
-  el.addEventListener("dblclick", e => flyTo(e.clientX, e.clientY));
+  el.addEventListener("dblclick", e => { clearTimeout(tapTimer); flyTo(e.clientX, e.clientY); });
+  // a single tap on a trail shows its name for a moment
+  let tapTimer = 0, toastTimer = 0;
+  function trailName(cx, cy) { const h = hitAt(...ndc(cx, cy)); if (!h) return;
+    const x = h.point.x + W / 2, y = Hm - (h.point.z + Hm / 2), tol = Math.max(4, h.point.distanceTo(camera.position) * 0.04);
+    let best = null, bd = tol;
+    for (const t of L.trails) { if (/driveway/i.test(t.name) || !state.layers.trails) continue;
+      if (isPossible(t) ? !state.layers.possible : (trailOff[t.name] || (t.name.includes("+") && t.name.split(" + ").every(n => trailOff[n])))) continue;
+      const p = t.pts; for (let q = 1; q < p.length; q++) { const [ax, ay] = p[q - 1], [bx, by] = p[q], dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy || 1;
+        const f = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2)), d = Math.hypot(ax + f * dx - x, ay + f * dy - y); if (d < bd) { bd = d; best = t.name; } } }
+    if (!best) return; const tt = $("toast"); tt.textContent = best === "possible trail" ? "Possible trail" : best.replace(" + ", " and ");
+    tt.style.left = cx + "px"; tt.style.top = cy + "px"; tt.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { tt.hidden = true; }, 2200); }
   el.addEventListener("wheel", e => { e.preventDefault(); anim = null; busy();
     const h = hitAt(...ndc(e.clientX, e.clientY)), t = h ? h.point : onPlane(e.clientX, e.clientY, camera.position.y - Math.max(20, aboveGround()));
     const dy = e.deltaMode === 1 ? e.deltaY * 30 : e.deltaY; if (t) zoomToward(t, Math.exp(Math.max(-0.5, Math.min(0.5, dy * 0.0015)))); }, { passive: false });
@@ -585,83 +571,82 @@ async function main() {
 
   function resize() { const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); pinLayout(); }
   addEventListener("resize", resize); resize();
+  if (wantExag !== 1) setExag(wantExag);
   camera.position.copy(w3(W / 2 - 700, -900, 1500)); aim(w3(W / 2, Hm / 2));
-  // ---- controls along the edges: three icons at the bottom (Ground, Key, Places), each opening a slim strip at one side ----
-  const save = () => { try { localStorage.setItem("mc-layers", JSON.stringify(state.layers)); localStorage.setItem("mc-trails", JSON.stringify(trailOff)); } catch (e) {} };
-  let open = { key: true, sec: { trails: true, map: false, growth: false } };
-  try { const o = JSON.parse(localStorage.getItem("mc-open") || "{}"); open = { ...open, ...o, sec: { ...open.sec, ...(o.sec || {}) } }; } catch (e) {}
-  const saveOpen = () => { try { localStorage.setItem("mc-open", JSON.stringify(open)); } catch (e) {} };
-  const strips = { ground: $("ground"), key: $("key"), places: $("places") };
-  // the key on the left stays open until its icon is tapped again. Ground and Places share the right side, one at a time.
-  // On a narrow phone the key steps aside while a right-hand strip is open, and comes back when that strip closes.
+  // ---- controls along the edges: three round buttons at the bottom (Trails, Map, Places). Each opens one tray, one tap deep:
+  // trail dots down the left edge, five map icons up the right edge, a row of place names above the buttons.
+  // One tray is open at a time, and a touch on the map closes it.
+  const strips = { trails: $("trails"), map: $("map"), places: $("places") };
   function show(name, on) {
-    const narrow = innerWidth < 600;
-    if (name === "key") { open.key = on; saveOpen(); if (on && narrow) strips.ground.hidden = strips.places.hidden = true; }
-    else { strips[name].hidden = !on; if (on) for (const o of ["ground", "places"]) if (o !== name) strips[o].hidden = true; }
-    const right = !strips.ground.hidden || !strips.places.hidden;
-    strips.key.hidden = !open.key || (right && narrow);
-    for (const k in strips) document.querySelector(`#dock [data-open=${k}]`).setAttribute("aria-expanded", !strips[k].hidden);
+    for (const k in strips) { strips[k].hidden = !(on && k === name); document.querySelector(`#dock [data-open=${k}]`).setAttribute("aria-expanded", !strips[k].hidden); }
+    if (on && name === "trails") nameDots();
+    if (on && name === "map") tray("ground"); else tray(null);
   }
+  function closeAll() { show(null, false); }
   $("dock").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { show(b.dataset.open, strips[b.dataset.open].hidden); closeHelp(); } });
 
-  // Ground: three picture bubbles. Picking one swaps the ground and closes the strip.
-  const GNAMES = [["lidar", "Lidar", "g_lidar.jpg"], ["u", "Summer photo", "g_u.jpg"], ["s", "Fall photo", "g_s.jpg"], ["w", "Winter photo", "g_w.jpg"]];
-  $("ground").innerHTML = `<div class="bubbles">` + GNAMES.map(([k, t, im]) => `<button data-gr="${k}" aria-pressed="${k === ground}"><img src="${im}" alt="">${t}</button>`).join("") + `</div>
-    <label class="sl"><span>Height above ground <b id="altV"></b></span><input type="range" id="alt" min="0.3" max="3.5" step="0.01" aria-label="Height above ground"></label>
-    <label class="sl"><span>Hills stretched <b id="exV"></b></span><input type="range" id="ex" min="1" max="3" step="0.25" aria-label="Hills stretched"></label>`;
-  // the two sliders: the camera's height above the ground (2 m to 3 km, spaced so low heights get most of the travel)
-  // and how much the hills are stretched upward (1× to 3×)
+  // Trails: one coloured dot per trail. The names show beside the dots for a few seconds when the column opens, then fold away.
+  const TRAILS = [...new Set(L.trails.map(t => t.name))].filter(n => !/driveway|\+/i.test(n) && n !== "possible trail");
+  const dashSw = (c, on, off) => `repeating-linear-gradient(90deg,${c} 0 ${on}px,transparent ${on}px ${on + off}px)`;
+  function dots() {
+    $("trails").innerHTML = TRAILS.map(n => `<button class="dot" data-t="${n}" aria-pressed="${!trailOff[n]}" aria-label="${n}"><i style="background:${col(n)}"></i><span class="tag">${n}</span></button>`).join("") +
+      `<button class="dot" data-k="possible" aria-pressed="${state.layers.possible}" aria-label="Possible trail"><i style="background:${dashSw("rgb(201,159,248)", 4, 3)}"></i><span class="tag">Possible trail</span></button>`;
+  }
+  let nameTimer = 0;
+  function nameDots(only) { clearTimeout(nameTimer);
+    for (const b of $("trails").children) b.classList.toggle("named", !only || b === only);
+    nameTimer = setTimeout(() => { for (const b of $("trails").children) b.classList.remove("named"); }, only ? 1800 : 3500); }
+  $("trails").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.t) trailOff[b.dataset.t] = !trailOff[b.dataset.t]; else state.layers.possible = !state.layers.possible;
+    b.setAttribute("aria-pressed", b.dataset.t ? !trailOff[b.dataset.t] : state.layers.possible); nameDots(b); saveSettings(); repaint(); });
+  dots();
+
+  // Map: five icons. Ground opens four picture bubbles; lines opens five toggles; trees, hills and height each open a slider.
+  const GNAMES = [["lidar", "Lidar", "g_lidar.jpg"], ["u", "Summer", "g_u.jpg"], ["s", "Fall", "g_s.jpg"], ["w", "Winter", "g_w.jpg"]];
+  const LINES = [["property", "Property line", "rgb(150,30,30)"], ["walls", "Stone walls", dashSw("rgba(55,48,40,.9)", 5, 2.5)], ["streams", "Streams", "rgb(40,110,190)"],
+    ["contours", "Contours", "#6e4623"], ["pins", "Place names", "#ffb400"]];
+  const ICON = { ground: '<path d="M12 3 2 8l10 5 10-5z"/><path d="m2 12 10 5 10-5"/><path d="m2 16 10 5 10-5"/>', lines: '<path d="M3 17l5-5 4 3 9-9"/><path d="M3 21h18"/>',
+    trees: '<path d="M12 3 6 12h3l-4 6h14l-4-6h3z"/><path d="M12 18v3"/>', hills: '<path d="M2 19l6-9 4 5 3-4 7 8z"/>', height: '<path d="M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4"/>' };
+  const LABEL = { ground: "Ground picture", lines: "Lines and names", trees: "Trees", hills: "Hills stretched", height: "Height above ground" };
+  const slider = (id, label, min, max, step) => `<label class="sl"><span>${label}</span><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" aria-label="${label}"><b id="${id}V"></b></label>`;
+  const TRAY = {
+    ground: `<div class="bubbles">` + GNAMES.map(([k, t, im]) => `<button data-gr="${k}" aria-pressed="${k === ground}"><img src="${im}" alt="">${t}</button>`).join("") + `</div>`,
+    lines: `<div class="stack">` + LINES.map(([k, t, c]) => `<button class="tog" data-k="${k}" aria-pressed="${state.layers[k]}"><i class="sw" style="background:${c}"></i>${t}</button>`).join("") + `</div>`,
+    trees: slider("tr", "Trees", 0, 100, 5), hills: slider("ex", "Hills", 1, 3, 0.25), height: slider("alt", "Height", 0.3, 3.5, 0.01) };
+  $("map").innerHTML = Object.keys(ICON).map(k => `<div class="slot"><button class="ico" data-tray="${k}" aria-label="${LABEL[k]}" aria-expanded="false"><svg viewBox="0 0 24 24">${ICON[k]}</svg></button><div class="tray" data-of="${k}" hidden>${TRAY[k]}</div></div>`).join("");
+  function tray(k) { for (const t of $("map").querySelectorAll(".tray")) { t.hidden = t.dataset.of !== k; t.previousSibling.setAttribute("aria-expanded", t.dataset.of === k); }
+    if (k === "height") syncSliders(); }
+  const iconLit = () => { $("map").querySelector("[data-tray=trees]").classList.toggle("lit", state.treeOp > 0);
+    $("map").querySelector("[data-tray=hills]").classList.toggle("lit", state.exag !== 1); };
+  $("map").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.tray) { tray(b.getAttribute("aria-expanded") === "true" ? null : b.dataset.tray); return; }
+    if (b.dataset.k) { const k = b.dataset.k; state.layers[k] = !state.layers[k]; b.setAttribute("aria-pressed", state.layers[k]);
+      if (k === "pins") pinGroup.visible = state.layers.pins; else repaint(); saveSettings(); return; }
+    if (b.dataset.gr) { closeAll(); const g = b.dataset.gr; if (g === ground) return;
+      for (const x of $("map").querySelectorAll("[data-gr]")) x.setAttribute("aria-pressed", x === b);
+      $("res").textContent = "Loading the " + b.textContent.toLowerCase() + " picture…";
+      try { await wholeFor(g); } catch (err) { b.setAttribute("aria-pressed", false); $("res").textContent = "That picture did not load"; return; }
+      if (b.getAttribute("aria-pressed") !== "true") return;  // another choice was made while this one loaded
+      ground = settings.ground = g; saveSettings(); $("res").textContent = RES; repaint(); updateLOD(); } });
+  const RES = $("res").textContent;
+  // trees: how solid the tree tops are, 0 (off) to 100%. They load the first time they are needed.
+  const setTr = v => { $("trV").textContent = v ? v + "%" : "off"; };
+  $("tr").value = Math.round(state.treeOp * 100); setTr(+$("tr").value);
+  $("tr").addEventListener("input", async e => { const v = +e.target.value; state.treeOp = v / 100; setTr(v); iconLit(); saveSettings();
+    if (v && !veg) { $("trV").textContent = "loading…"; try { await loadVeg(); } catch (err) { $("trV").textContent = "did not load"; return; } setTr(+$("tr").value); }
+    vegLook(); dirty = true; });
+  if (state.treeOp > 0) loadVeg().catch(() => {});
+  // height above the ground (2 m to 3 km, spaced so low heights get most of the travel); it follows the camera while its tray is open
   const fmtAlt = a => a < 1000 ? Math.round(a) + " m" : (a / 1000).toFixed(1) + " km";
-  // the height slider follows the camera while the strip is open; the hill slider only changes when it is moved
   function syncSliders() { const a = aboveGround(); $("alt").value = Math.log10(a); $("altV").textContent = fmtAlt(a); }
-  $("ex").value = state.exag; $("exV").textContent = state.exag + "×";
   $("alt").addEventListener("input", e => { anim = null; mapTouched(); const a = 10 ** +e.target.value; camera.position.y = groundY(camera.position) + a; $("altV").textContent = fmtAlt(a); busy(); });
+  // hills stretched upward, 1× to 3×
+  $("ex").value = state.exag; $("exV").textContent = state.exag + "×";
   let exPending = 0, exWant = state.exag;
   $("ex").addEventListener("input", e => { exWant = +e.target.value; $("exV").textContent = exWant + "×"; if (exPending) return;
     exPending = requestAnimationFrame(() => { exPending = 0; if (exWant === state.exag) return; const up = camera.position.y - groundY(camera.position);
-      setExag(exWant); camera.position.y = groundY(camera.position) + up; pinLayout(); dirty = true; busy(); }); });
-  $("ground").addEventListener("click", async e => { const b = e.target.closest("button[data-gr]"); if (!b) return; show("ground", false); const g = b.dataset.gr; if (g === ground) return;
-    for (const x of $("ground").querySelectorAll("button")) x.setAttribute("aria-pressed", x === b);
-    $("res").textContent = "Loading the " + b.textContent.toLowerCase() + "…";
-    try { await wholeFor(g); } catch (err) { b.setAttribute("aria-pressed", false); $("res").textContent = "That picture did not load"; return; }
-    if (b.getAttribute("aria-pressed") !== "true") return;  // another choice was made while this one loaded
-    ground = g; try { localStorage.setItem("mc-ground", g); } catch (err) {} repaint(); updateLOD(); });
-
-  // Key: the map's key, where each row turns its trail or feature on or off. Tree tops and low growth step through
-  // off, see-through and solid.
-  const TRAILS = [...new Set(L.trails.map(t => t.name))].filter(n => !/driveway|\+/i.test(n) && n !== "possible trail");
-  const dashSw = (c, on, off) => `repeating-linear-gradient(90deg,${c} 0 ${on}px,transparent ${on}px ${on + off}px)`;
-  const FEAT = { map: [["property", "Property line", "rgb(150,30,30)"], ["walls", "Stone walls", dashSw("rgba(55,48,40,.9)", 5, 2.5)], ["streams", "Streams", "rgb(40,110,190)"], ["contours", "Contours, 5 ft", "#6e4623"],
-      ["mask", "Shade outside the line", "rgba(70,55,40,.9)"], ["pins", "Place names", "#ffb400"]],
-    growth: [["buildings", "Buildings", "#9a9a96"], ["canopy", "Tree tops in 3D", "linear-gradient(90deg,#145a32 50%,#78aa3c 50%)"], ["low", "Low growth in 3D", "#b5dd6a"],
-      ["trees", "Tree cover, flat", "#2f7a3c"], ["grass", "Grass and shrub", "#c4d65a"]] };
-  const opWord = op => op > 0.97 ? "solid" : "see-through";
-  function keyRow(k, t, c) { const on = state.layers[k], vg = k === "canopy" || k === "low";
-    return `<button class="pill" data-k="${k}" aria-pressed="${on}"><i class="sw" style="background:${c}"></i>${t}${vg && on ? ` <small>${opWord(k === "canopy" ? state.canopyOp : state.lowOp)}</small>` : ""}</button>`; }
-  function sec(id, title, rows) { return `<h3><button data-sec="${id}" aria-expanded="${open.sec[id]}">${title} ${open.sec[id] ? "▾" : "▸"}</button></h3>` + (open.sec[id] ? rows : ""); }
-  function key() {
-    $("key").innerHTML = sec("trails", "Trails", TRAILS.map(n => `<button class="pill" data-t="${n}" aria-pressed="${!trailOff[n]}"><i class="sw" style="background:${dashSw(col(n), 7, 3)};outline:1px solid rgba(30,25,20,.5)"></i>${n}</button>`).join("") +
-        keyRow("possible", "Possible trail", dashSw("rgb(201,159,248)", 6, 3))) +
-      sec("map", "On the map", FEAT.map.map(r => keyRow(...r)).join("")) +
-      sec("growth", "Trees and buildings", FEAT.growth.map(r => keyRow(...r)).join(""));
-  }
-  $("key").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return;
-    if (b.dataset.sec) { open.sec[b.dataset.sec] = !open.sec[b.dataset.sec]; saveOpen(); key(); return; }
-    if (b.dataset.t) { trailOff[b.dataset.t] = !trailOff[b.dataset.t]; save(); repaint(); key(); return; }
-    const k = b.dataset.k, L_ = state.layers;
-    if (k === "canopy" || k === "low") {  // off, see-through, solid, off
-      const op = k === "canopy" ? "canopyOp" : "lowOp";
-      if (!L_[k]) { L_[k] = true; state[op] = k === "canopy" ? 0.75 : 0.85; } else if (state[op] < 0.97) state[op] = 1; else L_[k] = false;
-      if (L_[k] && !veg) { b.style.opacity = .6; b.lastChild.textContent = " loading…";
-        try { await loadVeg(); } catch (err) { L_[k] = false; } }
-      vegLook(); save(); key(); return; }
-    L_[k] = !L_[k];
-    if (k === "pins") pinGroup.visible = L_.pins;
-    else if (k === "buildings") bldGroup.visible = L_.buildings;
-    else { if (L_[k] && OVER[k]) { b.style.opacity = .6; try { await need(k); } catch (err) { L_[k] = false; } } repaint(); }
-    save(); key(); });
-  if (state.layers.canopy || state.layers.low) loadVeg().catch(() => {});
-  key(); show("key", open.key);
+      setExag(exWant); camera.position.y = groundY(camera.position) + up; pinLayout(); iconLit(); saveSettings(); dirty = true; busy(); }); });
+  iconLit();
 
   // Places: viewpoints to stand at, and buildings to fly to. After each one a button offers to circle the building
   // or turn all the way round where you stand.
@@ -686,9 +671,9 @@ async function main() {
   ].filter(Boolean);
   const RANK = n => { const i = ["House", "Barn", "Cabin", "Old foundation"].indexOf(n); return i < 0 ? 9 : i; };
   const OBJ = PLACES.slice().sort((a, b) => RANK(a.name) - RANK(b.name));
-  $("places").innerHTML = `<h3><span>Viewpoints</span></h3>` + VIEWS.map((v, i) => `<button class="pill" data-v="${i}">${v.name}</button>`).join("") +
-    `<h3><span>Fly to</span></h3>` + OBJ.map((p, i) => `<button class="pill" data-o="${i}">${p.name}</button>`).join("");
-  $("places").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; show("places", false); stopOrbit();
+  $("places").innerHTML = VIEWS.map((v, i) => `<button class="card" data-v="${i}">${v.name.replace(/^From the (.)/, (m, c) => c.toUpperCase())}</button>`).join("") +
+    OBJ.map((p, i) => `<button class="card" data-o="${i}">${p.name}</button>`).join("");
+  $("places").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; closeAll(); stopOrbit();
     let o; if (b.dataset.v) o = VIEWS[+b.dataset.v].go(); else { const pl = OBJ[+b.dataset.o]; goPlace(pl); o = { around: w3(pl.x, pl.y, pl.ring ? 0.5 : 3), what: pl.name.replace(/^Old/, "the old").replace(/^(House|Barn|Cabin)$/, s => "the " + s.toLowerCase()) }; }
     offerOrbit(o); });
 
@@ -725,7 +710,7 @@ async function main() {
   const HELP = touch ? [["Drag", "look around"], ["Two fingers", "slide the land"], ["Pinch", "move closer or back"], ["Double-tap", "fly to that spot"]]
     : [["Drag", "look around"], ["Right-drag", "slide the land"], ["Scroll wheel", "move closer or back"], ["Double-click", "fly to that spot"], ["W A S D", "walk; Q and E go down and up"]];
   $("help").innerHTML = `<b>Moving around</b><ul>${HELP.map(([a, b]) => `<li>${a}<span>${b}</span></li>`).join("")}</ul>
-    <div class="lab" style="margin-bottom:10px">Ground, Key and Places sit along the bottom.</div><button class="ok">Got it</button>`;
+    <div class="lab" style="margin-bottom:10px">Trails, Map and Places sit along the bottom. Tap a trail to see its name.</div><button class="ok">Got it</button>`;
   function closeHelp() { $("help").hidden = true; }
   $("help").addEventListener("click", e => { if (e.target.closest(".ok")) closeHelp(); });
   $("helpBtn").addEventListener("click", () => { $("help").hidden = !$("help").hidden; });
@@ -738,7 +723,7 @@ async function main() {
   renderer.setAnimationLoop(now => { const dt = Math.min(0.1, (now - (lastT || now)) / 1000); lastT = now;
     if (anim) { anim(now); busy(); } keyMove(dt); coast(dt); applyLook(); if (lowNow && now > busyUntil) { lowRes(false); dirty = true; }
     if (now - lastLOD > 250) { lastLOD = now; updateLOD(); }
-    if (dirty || now < busyUntil || now - lastDraw > 400) { pinFade(); if (!strips.ground.hidden && document.activeElement !== $("alt")) syncSliders(); $("needle").setAttribute("transform", `rotate(${look.yaw * 180 / Math.PI})`); renderer.render(scene, camera); lastDraw = now; dirty = false; } });
+    if (dirty || now < busyUntil || now - lastDraw > 400) { pinFade(); if (!strips.map.hidden && !$("map").querySelector("[data-of=height]").hidden && document.activeElement !== $("alt")) syncSliders(); $("needle").setAttribute("transform", `rotate(${look.yaw * 180 / Math.PI})`); renderer.render(scene, camera); lastDraw = now; dirty = false; } });
   $("load").remove();
 }
 main().catch(err => { $("lt").textContent = "The model did not load: " + err.message; console.error(err); });

@@ -9,8 +9,8 @@
    IDEA a surveyor's relief model on a dark table
    PICTURE the full-screen terrain itself
    COLOUR near-black ground, grey lidar, the map's own trail colours
-   TYPE Figtree; LAYOUT canvas full screen. Controls sit at the edges: a title chip, a compass, three icons along the bottom,
-   and slim strips that come in from the left or right side */
+   TYPE Figtree; LAYOUT canvas full screen. Controls sit at the edges: a title chip, a compass, three round buttons along the bottom,
+   trail dots down the left edge, map icons up the right edge and a row of place names above the buttons */
 :root{color-scheme:dark;--bg:#101314;--panel:rgba(16,19,20,.82);--ink:#eef0ee;--mute:#a7adaa;--line:rgba(255,255,255,.14);--acc:#ffb400;
   --top:max(10px,env(safe-area-inset-top));--bot:max(10px,env(safe-area-inset-bottom));--l:max(10px,env(safe-area-inset-left));--r:max(10px,env(safe-area-inset-right))}
 *{box-sizing:border-box;min-width:0}
@@ -32,32 +32,46 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 #dock .ic{width:48px;height:48px;border-radius:50%;background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(6px);display:grid;place-items:center;transition:background .15s}
 #dock svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 #dock button[aria-expanded=true] .ic{background:var(--ink);color:#111}
-/* side strips */
-.strip{position:fixed;display:flex;flex-direction:column;gap:6px;transition:transform .2s ease,opacity .2s;max-height:calc(100% - 150px - env(safe-area-inset-top) - env(safe-area-inset-bottom));overflow-y:auto;scrollbar-width:none;padding:2px}
-.strip::-webkit-scrollbar{display:none}
-.strip.left{left:var(--l);top:calc(var(--top) + 60px);align-items:flex-start}
-.strip.right{right:var(--r);bottom:calc(var(--bot) + 76px);align-items:flex-end}
-.strip.left[hidden]{display:flex;transform:translateX(-120%);opacity:0;pointer-events:none}
-.strip.right[hidden]{display:flex;transform:translateX(120%);opacity:0;pointer-events:none}
-.pill{min-height:36px;padding:0 12px;border-radius:18px;background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(6px);display:inline-flex;align-items:center;gap:8px;font-size:14px;white-space:nowrap}
-.pill small{color:var(--mute);font-size:12px}
-.pill.go{border-color:var(--acc)}
-.strip h3{margin:4px 0 0;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink);font-weight:700}
-.strip h3 button,.strip h3 span{display:inline-flex;align-items:center;min-height:28px;padding:0 10px;border-radius:14px;background:rgba(16,19,20,.6);letter-spacing:inherit;text-transform:inherit;font-size:inherit;font-weight:inherit}
-/* the key: each row turns its line or feature on or off */
-#key .pill{min-height:32px;font-size:13px;padding:0 10px}
-#key .pill[aria-pressed=false]{opacity:.45}
-#key .pill[aria-pressed=false] .sw{background:transparent!important;outline:1px solid var(--mute)}
+/* trays: trail dots down the left edge, map icons up the right edge, place names in a row above the buttons */
+.strip{position:fixed;display:flex;transition:transform .2s ease,opacity .2s}
+.strip[hidden]{display:flex;opacity:0;pointer-events:none}
+#trails{left:var(--l);top:calc(var(--top) + 64px);flex-direction:column;gap:8px}
+#trails[hidden]{transform:translateX(-140%)}
+.dot{width:40px;height:40px;border-radius:50%;background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(6px);display:grid;place-items:center;position:relative}
+.dot i{width:18px;height:18px;border-radius:50%;box-shadow:0 0 0 1px rgba(30,25,20,.5)}
+.dot[aria-pressed=false]{opacity:.5}.dot[aria-pressed=false] i{opacity:.25}
+.tag{position:absolute;left:46px;top:50%;transform:translateY(-50%);white-space:nowrap;background:var(--panel);border-radius:8px;padding:2px 8px;font-size:13px;opacity:0;transition:opacity .3s;pointer-events:none}
+.dot.named .tag{opacity:1}
+@media(hover:hover){.dot:hover .tag{opacity:1}}
+#map{right:var(--r);bottom:calc(var(--bot) + 82px);flex-direction:column;gap:8px}
+#map[hidden]{transform:translateX(140%)}
+.slot{position:relative}
+.ico{width:44px;height:44px;border-radius:50%;background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(6px);display:grid;place-items:center}
+.ico svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.ico.lit{border-color:var(--acc);color:var(--acc)}
+.ico[aria-expanded=true]{background:var(--ink);color:#111}
+.tray{position:absolute;right:52px;width:max-content;top:50%;transform:translateY(-50%);background:var(--panel);border:1px solid var(--line);border-radius:24px;padding:6px 8px;backdrop-filter:blur(6px)}
+.tray[hidden]{display:none}
+.bubbles{display:flex;gap:8px}
+.bubbles button{width:50px;display:grid;justify-items:center;gap:2px;font-size:11px}
+.bubbles img{width:42px;height:42px;border-radius:50%;border:2px solid rgba(255,255,255,.4);object-fit:cover;display:block}
+.bubbles button[aria-pressed=true] img{border:3px solid var(--acc)}
+.stack{display:grid;gap:2px}
+.tog{display:flex;align-items:center;gap:8px;min-height:34px;padding:0 10px;border-radius:17px;font-size:13px;white-space:nowrap}
+.tog[aria-pressed=true]{background:rgba(255,180,0,.16)}
+.tog[aria-pressed=false]{color:var(--mute)}.tog[aria-pressed=false] .sw{opacity:.3}
 .sw{width:16px;height:5px;border-radius:2px;display:inline-block;flex:none}
-/* ground bubbles */
-#ground{gap:10px;align-items:flex-end}
-#ground .bubbles{display:flex;flex-direction:column;gap:10px;align-items:flex-end}
-.sl{display:grid;gap:2px;width:200px;padding:8px 12px 4px;border-radius:14px;background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(6px);font-size:13px}
-.sl span{display:flex;justify-content:space-between;color:var(--mute)}.sl b{color:var(--ink);font-weight:700}
-.sl input{width:100%;accent-color:var(--acc);min-height:32px;margin:0}
-#ground button{display:grid;justify-items:center;gap:3px;font-size:12px;width:80px;text-align:center;text-shadow:0 1px 3px #000,0 0 6px #000}
-#ground img{width:60px;height:60px;border-radius:50%;border:2px solid rgba(255,255,255,.5);object-fit:cover;display:block;box-shadow:0 2px 8px rgba(0,0,0,.5)}
-#ground button[aria-pressed=true] img{border:3px solid var(--acc)}
+.sl{display:flex;align-items:center;gap:8px;width:220px;font-size:13px;padding:0 4px}
+.sl input{flex:1;accent-color:var(--acc);min-height:32px;margin:0}
+.sl b{min-width:44px;text-align:right;font-weight:700;font-size:12px}
+#places{left:0;right:0;bottom:calc(var(--bot) + 76px);gap:8px;padding:2px max(12px,env(safe-area-inset-left));overflow-x:auto;scrollbar-width:none}
+#places::-webkit-scrollbar{display:none}
+#places[hidden]{transform:translateY(30px)}
+.card{flex:none;min-height:40px;padding:0 14px;border-radius:20px;background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(6px);font-size:14px;white-space:nowrap}
+.pill{min-height:36px;padding:0 12px;border-radius:18px;background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(6px);display:inline-flex;align-items:center;gap:8px;font-size:14px;white-space:nowrap}
+.pill.go{border-color:var(--acc)}
+#toast{position:fixed;transform:translate(-50%,-150%);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:4px 10px;font-size:14px;font-weight:700;pointer-events:none}
+#toast[hidden]{display:none}
 /* circle-around button and help card */
 #orbit{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--bot) + 80px)}
 #orbit[hidden]{display:none}
@@ -67,7 +81,7 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 #help ul{margin:0 0 10px;padding:0;list-style:none;display:grid;gap:5px}
 #help li{display:grid;grid-template-columns:104px 1fr;gap:8px}#help li span{color:var(--mute)}
 #help .ok{width:100%;min-height:40px;border-radius:20px;background:var(--ink);color:#111;font-weight:700}
-@media(prefers-reduced-motion:reduce){.strip{transition:none}}
+@media(prefers-reduced-motion:reduce){.strip,.tag{transition:none}}
 </style>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;700&display=swap">
 </head>
@@ -75,14 +89,15 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 <canvas id="c"></canvas>
 <div class="chip"><div><b>Maple Chase lidar</b><span id="res">2023 bare earth, 35 cm survey</span></div><button id="helpBtn" aria-label="How to move around">?</button></div>
 <button id="compass" aria-label="Turn to face north"><svg viewBox="-15 -15 30 30" aria-hidden="true"><g id="needle"><path d="M0 -12 L4 0 L-4 0Z" fill="#ff5a4a"/><path d="M0 12 L4 0 L-4 0Z" fill="#cfd3d1"/></g></svg></button>
-<div id="key" class="strip left" aria-label="Map key"></div>
-<div id="places" class="strip right" aria-label="Places" hidden></div>
-<div id="ground" class="strip right" aria-label="Ground picture" hidden></div>
+<div id="trails" class="strip" aria-label="Trails" hidden></div>
+<div id="map" class="strip" aria-label="Map" hidden></div>
+<div id="places" class="strip" aria-label="Places" hidden></div>
+<div id="toast" hidden></div>
 <button id="orbit" class="pill go" hidden></button>
 <div id="help" hidden></div>
 <nav id="dock">
-  <button data-open="ground" aria-expanded="false"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 3 2 8l10 5 10-5z"/><path d="m2 12 10 5 10-5"/><path d="m2 16 10 5 10-5"/></svg></span>Ground</button>
-  <button data-open="key" aria-expanded="false"><span class="ic"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h1M4 12h1M4 18h1" stroke-width="3"/></svg></span>Key</button>
+  <button data-open="trails" aria-expanded="false"><span class="ic"><svg viewBox="0 0 24 24"><path d="M4 20c3-4 1-8 5-10s7 0 11-6"/><circle cx="4" cy="20" r="1.5"/></svg></span>Trails</button>
+  <button data-open="map" aria-expanded="false"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 3 2 8l10 5 10-5z"/><path d="m2 12 10 5 10-5"/><path d="m2 16 10 5 10-5"/></svg></span>Map</button>
   <button data-open="places" aria-expanded="false"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 21s-6.5-6.1-6.5-11a6.5 6.5 0 0 1 13 0c0 4.9-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/></svg></span>Places</button>
 </nav>
 <div id="load"><div><b>Loading the lidar model</b><div id="bar"><i></i></div><div class="lab" id="lt">Starting</div></div></div>
