@@ -229,7 +229,7 @@ async function main() {
   // ---- buildings (house, cabin, barn, long building): roofs from the 2023 lidar surface at 35 cm, resampled on a 25 cm grid turned to line up with
   // each building's walls. Roof colour is the median of the 2024 leaf-off photo over the roof. Each footprint cell is one roof square. A corner averages the cells around it that sit within 0.5 m of this cell,
   // so roof planes stay smooth and a step between roof levels stays a step. Walls drop from the roof edge to the bare earth.
-  // The house and barn are painted from family photos (below); the other buildings keep plain light grey walls.
+  // The house and barn are painted from family photos and the cabin from a description (below); the long building keeps plain light grey walls.
   const bldGroup = new THREE.Group(); scene.add(bldGroup);
   const BL = new THREE.Vector3(-0.6, 0.5, 0.5).normalize();  // the buildings' own light, from the south-west, so each face shows
   // painted walls and metal roofs for the house and barn, from the family's photos. The real window positions are not in
@@ -257,9 +257,10 @@ async function main() {
       win(2, 0.9, 0.95, 1.6); win(2, 3.7, 0.95, 1.5);
       rect("#8e8d88", 0, Y(0.3), WW, c.height);  // concrete foundation
       rect("#f7f7f3", WW, 0, WW, c.height);  // white corner board, used at the ends of each wall
-    } else {  // barn: natural horizontal lap boards, tan on the gable ends and weathered grey-brown on the long sides
+    } else {  // barn: natural horizontal lap boards, tan on the gable ends and weathered grey-brown on the long sides.
+      // The cabin has no photo; it is described as dark wood in the barn's style, so it gets the barn's long-side pattern in a darker brown.
       const end = kind === "barnEnd";
-      lap(0.2, end ? [200, 158, 112] : [108, 92, 76], end ? 16 : 22, end ? "rgba(90,60,30,.55)" : "rgba(30,22,16,.6)");
+      lap(0.2, end ? [200, 158, 112] : kind === "cabin" ? [76, 60, 48] : [108, 92, 76], end ? 16 : 22, end ? "rgba(90,60,30,.55)" : "rgba(30,22,16,.6)");
       for (let q = 0; q < (end ? 40 : 30); q++) rect(end ? "rgba(110,80,50,.12)" : "rgba(160,150,140,.10)", r() * WW, Y(1 + r() * 9), 2 + r() * 4, 40 + r() * 200);
       const frame = "#6b3a2a", glass = "#22282c";
       if (end) {
@@ -279,8 +280,9 @@ async function main() {
   function seamTex() { const c = document.createElement("canvas"); c.width = c.height = 32; const g = c.getContext("2d");
     g.fillStyle = "#fff"; g.fillRect(0, 0, 32, 32); g.fillStyle = "#8d8d8d"; g.fillRect(0, 0, 3, 32); g.fillStyle = "#d4d4d4"; g.fillRect(3, 0, 2, 32);
     const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = aniso; return t; }
-  // roof colours from the photos, in linear light: dark grey on the house, light silver on the barn
-  const LOOK = { House: { side: "house", end: "house", roof: [0.07, 0.08, 0.09] }, Barn: { side: "barnSide", end: "barnEnd", roof: [0.5, 0.52, 0.53] } };
+  // roof colours from the photos, in linear light: dark grey on the house, light silver on the barn, the lidar photo's mid grey on the cabin
+  const LOOK = { House: { side: "house", end: "house", roof: [0.07, 0.08, 0.09] }, Barn: { side: "barnSide", end: "barnEnd", roof: [0.5, 0.52, 0.53] },
+    Cabin: { side: "cabin", end: "cabin", roof: [0.16, 0.17, 0.18] } };
   const wallTexs = {}, seams = seamTex(), wtex = k => wallTexs[k] = wallTexs[k] || wallTex(k);
   for (const b of buildings) {
     const look = LOOK[b.name];
