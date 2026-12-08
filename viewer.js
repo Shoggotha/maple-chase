@@ -4,6 +4,7 @@
 const $ = id => document.getElementById(id);
 const TEX_W = 2240, TEX_H = 4096, CELL = 0.35;
 const PLACES = [];
+let trailOff = {}; try { trailOff = JSON.parse(localStorage.getItem("mc-trails") || "{}") || {}; } catch (e) {}
 const state = { exag: 1, canopyOp: 0.75, lowOp: 0.85,
   layers: { trails: true, possible: true, walls: false, streams: false, property: true, mask: true, contours: false, trees: false, grass: false, canopy: false, low: false, buildings: true, pins: true } };
 try { const s = JSON.parse(localStorage.getItem("mc-layers") || "{}"); for (const k in state.layers) if (k in s) state.layers[k] = s[k]; } catch (e) {}
@@ -31,8 +32,9 @@ async function main() {
   const img = await createImageBitmap(imgBlob);
   const glb = f => fetch(f, { cache: "no-cache" }).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null);
   const houseGlb = glb("house.glb"), yardGlb = glb("yard.glb");
-  // ground picture: the lidar shading, the 2024 leaf-off photo (30 cm) or the NAIP fall leaf-on photo (60 cm), all cut to the same 35 cm tiles
-  const GROUND = { lidar: ["lidar.jpg", "t"], w: ["photo_w.jpg", "w"], s: ["photo_s.jpg", "s"] }, whole = { lidar: img };
+  // ground picture: the lidar shading, the NAIP summer photo (10 August 2025, 30 cm), the NAIP fall photo (6 November 2021, 60 cm)
+  // or the 2024 leaf-off photo (30 cm, flown in early spring before the leaves), all cut to the same 35 cm tiles
+  const GROUND = { lidar: ["lidar.jpg", "t"], w: ["photo_w.jpg", "w"], s: ["photo_s.jpg", "s"], u: ["photo_u.jpg", "u"] }, whole = { lidar: img };
   let ground = "lidar"; try { const g = localStorage.getItem("mc-ground"); if (g in GROUND) ground = g; } catch (e) {}
   async function wholeFor(g) { if (!whole[g]) whole[g] = await createImageBitmap(await get(GROUND[g][0])); return whole[g]; }
   if (ground !== "lidar") { try { await wholeFor(ground); } catch (e) { ground = "lidar"; } }
@@ -56,7 +58,7 @@ async function main() {
 
   // ---- map drawing, shared by the whole-property texture and each 35 cm tile ----
   const col = name => map.colours[name] || (/driveway/i.test(name) ? "#3c3c3c" : "#e6007e");
-  const L = map.lines, isPossible = t => t.name === "possible trail";
+  const L = map.lines, isPossible = t => t.name === "possible trail", MM = 6;  // canvas pixels per print millimetre on the whole-property texture (the print widths, scaled up to read on a screen)
   const OVER = { trees: "treecover.png", grass: "grassshrub.png" }, overImg = {};
   async function need(k) { if (!overImg[k]) overImg[k] = await createImageBitmap(await get(OVER[k])); }
   function paint(g, w, h, ox, on, sx, sy, base, k) {
@@ -64,7 +66,7 @@ async function main() {
     g.setLineDash([]); g.drawImage(base, 0, 0, w, h);
     const lay = state.layers;
     if (lay.contours) for (const idx of [false, true]) {  // 5 ft lines, then 20 ft index lines, in the print map's brown
-      g.strokeStyle = idx ? "rgba(110,70,35,.75)" : "rgba(110,70,35,.42)"; g.lineWidth = (idx ? 1.7 : 1) * k; g.lineJoin = "round"; g.beginPath();
+      g.strokeStyle = idx ? "rgba(110,70,35,.6)" : "rgba(110,70,35,.36)"; g.lineWidth = (idx ? 0.32 : 0.15) * MM * k; g.lineJoin = "round"; g.beginPath();
       for (const c of extra.contours) if (c.i === idx) { const p = c.p; g.moveTo(X(p[0]), Y(p[1])); for (let q = 2; q < p.length; q += 2) g.lineTo(X(p[q]), Y(p[q + 1])); }
       g.stroke();
     }
@@ -73,25 +75,27 @@ async function main() {
     if (lay.mask) {  // tint outside the property, the print map's brown a little stronger to read on grey
       g.beginPath(); g.rect(0, 0, w, h);
       for (const poly of extra.property) for (const ring of poly) ring.forEach(([x, y], q) => q ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y)));
-      g.fillStyle = "rgba(70,55,40,.32)"; g.fill("evenodd");
+      g.fillStyle = "rgba(70,55,40,.3)"; g.fill("evenodd");
     }
-    const stroke = (list, style, width, dash, casing) => {
-      for (const pass of casing ? [0, 1] : [1]) {
-        g.lineWidth = (pass ? width : width + 2) * k; g.setLineDash((dash || []).map(d => d * k)); g.lineJoin = g.lineCap = "round";
-        for (const it of list) {
-          g.strokeStyle = pass ? (typeof style === "function" ? style(it.name) : style) : "rgba(20,20,20,.85)";
-          g.beginPath(); it.pts.forEach(([x, y], q) => q ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y))); g.stroke();
-        }
-      }
-    };
+    // line styles from the QGIS print map, widths and dashes in millimetres (MM pixels each at k = 1)
+    const line = (list, colour, mm, dash, cap = "round", off = 0) => { if (!list.length) return;
+      g.lineWidth = mm * MM * k; g.setLineDash((dash || []).map(d => d * MM * k)); g.lineDashOffset = off * MM * k; g.lineJoin = "round"; g.lineCap = cap; g.strokeStyle = colour;
+      g.beginPath(); for (const it of list) it.pts.forEach(([x, y], q) => q ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y))); g.stroke(); g.lineDashOffset = 0; };
+    const rgba = (hex, a) => `rgba(${parseInt(hex.slice(1, 3), 16)},${parseInt(hex.slice(3, 5), 16)},${parseInt(hex.slice(5, 7), 16)},${a})`;
     for (const pl of PLACES) if (pl.ring) {  // a dashed amber ring round a foundation, so it can be found on the ground
       const sc = Math.max(1, 0.35 * sx); g.setLineDash([5 * sc, 4 * sc]); g.lineWidth = Math.max(1.5, 0.35 * sx); g.strokeStyle = "rgba(255,180,0,.95)";
       g.beginPath(); g.arc(X(pl.x), Y(pl.y), pl.ring * sx, 0, 2 * Math.PI); g.stroke(); g.setLineDash([]); }
-    if (lay.streams) stroke(L.streams, "#2e7bf0", 2.5);
-    if (lay.walls) stroke(L.stone_walls, "#5a5a5a", 2.2, [6, 4]);
-    if (lay.property) stroke(L.property_line, "#ff8c1a", 3, [14, 8]);
-    if (lay.possible) stroke(L.trails.filter(isPossible), col("possible trail"), 2, null, true);
-    if (lay.trails) stroke(L.trails.filter(t => !isPossible(t)), col, 3, null, true);
+    if (lay.streams) line(L.streams, "rgb(40,110,190)", 0.3, null, "square");
+    if (lay.walls) line(L.stone_walls, "rgba(55,48,40,.78)", 0.55, [2.2, 1], "butt");
+    if (lay.property) line(L.property_line, "rgb(150,30,30)", 0.7);
+    const drive = t => /driveway/i.test(t.name);
+    if (lay.trails) line(L.trails.filter(drive), "rgba(60,60,60,.7)", 0.45, [1.6, 0.8], "butt");
+    if (lay.possible) line(L.trails.filter(isPossible), "rgba(201,159,248,.7)", 0.46, [2.4, 1.2, 0.5, 1.2], "square");  // dash dot
+    if (lay.trails) { const on = L.trails.filter(t => !isPossible(t) && !drive(t) && !trailOff[t.name] && !(t.name.includes("+") && trailOff[t.name.split(" + ")[1]]));
+      line(on, "rgba(30,25,20,.52)", 1.05, null);  // dark casing under every trail
+      for (const t of on) { if (t.name.includes("+")) { const [a, b2] = t.name.split(" + ");  // shared stretch: the two trails' colours take turns
+          line([t], rgba(col(a), .7), 0.7, [3, 3], "butt"); line([t], rgba(col(b2), .7), 0.7, [3, 3], "butt", 3); }
+        else line([t], rgba(col(t.name), .7), 0.7, [3, 1.2]); } }
   }
 
   // ---- coarse ground, one mesh per tile, sharing one whole-property texture ----
@@ -394,7 +398,14 @@ async function main() {
       for (let y = 0; y < h;) { const ch = 9 + rnd() * 14; for (let x = -rnd() * 40; x < w;) { const cw = 24 + rnd() * 50, v = 175 + rnd() * 80;
           g.fillStyle = `rgb(${v},${v * (0.95 + rnd() * 0.06)},${v * (0.86 + rnd() * 0.1)})`; g.fillRect(x + 1.5, y + 1.5, cw - 3, ch - 3); x += cw; } y += ch; } });
     const tin = mk(64, 64, (g, w, h) => { for (let x = 0; x < w; x++) { const v = 205 + 50 * Math.sin(x / w * Math.PI * 8); g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(x, 0, 1, h); } });
-    return { flag, wall, tin }; })();
+    // river-stone gravel: small pale and grey pebbles; the flower bed: leafy green with daylily orange and a little yellow
+    const gravel = mk(128, 128, (g, w, h) => { g.fillStyle = "#b9b4aa"; g.fillRect(0, 0, w, h);
+      for (let k = 0; k < 900; k++) { const v = 120 + rnd() * 135, r = 1 + rnd() * 2.2; g.fillStyle = `rgb(${v},${v * (0.96 + rnd() * 0.05)},${v * (0.88 + rnd() * 0.1)})`;
+        g.beginPath(); g.ellipse(rnd() * w, rnd() * h, r, r * (0.6 + rnd() * 0.4), rnd() * 3, 0, 7); g.fill(); } });
+    const bed = mk(128, 128, (g, w, h) => { g.fillStyle = "#4d6a2a"; g.fillRect(0, 0, w, h);
+      for (let k = 0; k < 500; k++) { const v = rnd(); g.fillStyle = v < 0.5 ? "#3b5a22" : v < 0.8 ? "#6e8f3a" : v < 0.95 ? "#e8731c" : "#e8c832";
+        g.beginPath(); g.ellipse(rnd() * w, rnd() * h, 1.5 + rnd() * 3, 1 + rnd() * 2, rnd() * 3, 0, 7); g.fill(); } });
+    return { flag, wall, tin, gravel, bed }; })();
   function parseGLB(ab) {
     const dv = new DataView(ab), jl = dv.getUint32(12, true), js = JSON.parse(new TextDecoder().decode(new Uint8Array(ab, 20, jl))), bin = 20 + jl + 8;
     const acc = i => { const a = js.accessors[i], bv = js.bufferViews[a.bufferView], n = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 }[a.type];
@@ -405,7 +416,8 @@ async function main() {
         g.fillStyle = gr; g.fillRect(0, y, 64, 16); g.fillStyle = "#a8a8a8"; g.fillRect(0, y + 14, 64, 2); }
       const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = aniso; return t; })();
     const seamM = seams.clone(); seamM.repeat.set(1 / 0.45, 1); seamM.needsUpdate = true;
-    const MAPS = { Siding: lap, Roof: seamM, Flagstone: yardTex.flag, Fieldstone: yardTex.wall, Cap: yardTex.flag, Tin: yardTex.tin };
+    const MAPS = { Siding: lap, Roof: seamM, Flagstone: yardTex.flag, Fieldstone: yardTex.wall, Cap: yardTex.flag, Tin: yardTex.tin, Gravel: yardTex.gravel, Bed: yardTex.bed };
+    const WHITE = new Set(["Gravel", "Bed"]);  // textures that carry their own colour
     const grp = new THREE.Group();
     for (const me of js.meshes) for (const pr of me.primitives) {
       const zg = +(me.name || "").split("@")[1] || 0;  // yard parts carry their own ground height in the mesh name
@@ -416,6 +428,7 @@ async function main() {
       const md = js.materials[pr.material] || {}, cf = (md.pbrMetallicRoughness || {}).baseColorFactor || [0.8, 0.8, 0.8, 1];
       const col_ = new THREE.Color(cf[0], cf[1], cf[2]), mat = new THREE.MeshLambertMaterial({ color: col_, emissive: col_.clone().multiplyScalar(0.3), side: THREE.DoubleSide });
       if (MAPS[md.name]) mat.map = MAPS[md.name];
+      if (WHITE.has(md.name)) { mat.color.setRGB(1, 1, 1); mat.emissive.setRGB(0.25, 0.25, 0.25); }
       if (md.name === "Screen") { mat.transparent = true; mat.opacity = 0.8; }
       const mesh = new THREE.Mesh(geo, mat); mesh.userData.zg = zg; grp.add(mesh);
     }
@@ -479,69 +492,6 @@ async function main() {
   }
   const home = buildings.filter(b => ["House", "Cabin", "Barn"].includes(b.name));
   const homeC = home.length ? home.reduce((a, b) => [a[0] + b.ox / home.length, a[1] + b.oy / home.length], [0, 0]) : [W / 2, Hm / 2];
-  const VIEWS = [
-    { name: "Whole property", go: () => fly(w3(W / 2 - 700, -900, 1500), w3(W / 2, Hm / 2, 0)) },
-    { name: "House, cabin and barn", go: () => { const k = Math.min(2, Math.max(1, 0.9 / camera.aspect)); fly(w3(homeC[0] + 65 * k, homeC[1] - 120 * k, 65 * k), w3(homeC[0], homeC[1] - 12, 0)); } },
-    { name: "Top down", go: () => { const t = focus(); fly(new THREE.Vector3(t.x, t.y + 900, t.z + 0.5), t); } },
-    { name: "Low and close", go: () => { const t = focus(), d = camera.position.clone().sub(t); d.y = 0; d.setLength(45); fly(t.clone().add(d).add(new THREE.Vector3(0, 14, 0)), t); } },
-    { name: "Stand here", go: () => { const t = focus(), d = camera.position.clone().sub(t); d.y = 0; d.setLength(Math.min(25, d.length()));
-      const p = t.clone().add(d); p.y = groundY(p) + EYE; const to = t.clone(); to.y = groundY(t) + EYE; fly(p, to); } },
-  ];
-  $("views").innerHTML = VIEWS.map((v, i) => `<button data-v="${i}">${v.name}</button>`).join("");
-  $("views").addEventListener("click", e => { const b = e.target.closest("button"); if (b) VIEWS[+b.dataset.v].go(); });
-
-  const GNAMES = [["lidar", "Lidar shading"], ["w", "Winter photo 2024"], ["s", "Fall photo"]];
-  $("ground").innerHTML = `<span class="lab" style="align-self:center">Ground</span>` + GNAMES.map(([k, t]) => `<button data-gr="${k}" aria-pressed="${k === ground}">${t}</button>`).join("");
-  $("ground").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b || b.dataset.gr === ground) return; const g = b.dataset.gr;
-    for (const x of $("ground").querySelectorAll("button")) x.setAttribute("aria-pressed", x === b);
-    b.style.opacity = .6; try { await wholeFor(g); } catch (err) { b.style.opacity = ""; b.setAttribute("aria-pressed", false); return; } b.style.opacity = "";
-    if (b.getAttribute("aria-pressed") !== "true") return;  // another choice was made while this one loaded
-    ground = g; try { localStorage.setItem("mc-ground", g); } catch (err) {} repaint(); updateLOD(); });
-  const LAYERS = [["trails", "Trails", "#e6007e"], ["possible", "Possible trail", col("possible trail")], ["walls", "Stone walls", "#5a5a5a"], ["streams", "Streams", "#2e7bf0"], ["property", "Property line", "#ff8c1a"],
-    ["mask", "Outside shading", "rgba(70,55,40,.8)"], ["contours", "Contours 5 ft", "#6e4623"], ["trees", "Tree cover (flat, print map)", "linear-gradient(90deg,#145a32 50%,#78aa3c 50%)"], ["grass", "Grass and shrub 2022", "#c4d65a"]];
-  $("layers").innerHTML = LAYERS.map(([k, t, c]) => `<button data-k="${k}" aria-pressed="${state.layers[k]}"><i class="sw" style="background:${c}"></i>${t}</button>`).join("");
-  $("layers").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return; const k = b.dataset.k; state.layers[k] = !state.layers[k]; b.setAttribute("aria-pressed", state.layers[k]);
-    if (state.layers[k] && OVER[k]) { b.style.opacity = .6; try { await need(k); } catch (err) { state.layers[k] = false; b.setAttribute("aria-pressed", false); } b.style.opacity = ""; }
-    repaint(); legend(); });
-  $("veg").innerHTML = `<button data-pin="1" aria-pressed="${state.layers.pins}"><i class="sw" style="background:#ffb400"></i>Place names</button>
-    <button data-b="1" aria-pressed="${state.layers.buildings}"><i class="sw" style="background:#9a9a96"></i>Buildings</button>
-    <button data-g="canopy" aria-pressed="${state.layers.canopy}"><i class="sw" style="background:linear-gradient(90deg,#145a32 50%,#78aa3c 50%)"></i>Canopy surface</button>
-    <input type="range" id="op-canopy" min="0.1" max="1" step="0.05" value="${state.canopyOp}" aria-label="Canopy opacity">
-    <button data-g="low" aria-pressed="${state.layers.low}"><i class="sw" style="background:#b5dd6a"></i>Low growth 0.5–3 m</button>
-    <input type="range" id="op-low" min="0.1" max="1" step="0.05" value="${state.lowOp}" aria-label="Low growth opacity">`;
-  $("veg").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return;
-    if (b.dataset.pin) { state.layers.pins = !state.layers.pins; b.setAttribute("aria-pressed", state.layers.pins); pinGroup.visible = state.layers.pins;
-      try { localStorage.setItem("mc-layers", JSON.stringify(state.layers)); } catch (e) {} return; }
-    if (b.dataset.b) { state.layers.buildings = !state.layers.buildings; b.setAttribute("aria-pressed", state.layers.buildings); bldGroup.visible = state.layers.buildings;
-      try { localStorage.setItem("mc-layers", JSON.stringify(state.layers)); } catch (e) {} return; }
-    const k = b.dataset.g; state.layers[k] = !state.layers[k]; b.setAttribute("aria-pressed", state.layers[k]);
-    if (state.layers[k] && !veg) { b.style.opacity = .6; const old = b.lastChild.textContent; b.lastChild.textContent = "Loading…";
-      try { await loadVeg(); } catch (err) { state.layers[k] = false; b.setAttribute("aria-pressed", false); } b.lastChild.textContent = old; b.style.opacity = ""; }
-    vegLook(); try { localStorage.setItem("mc-layers", JSON.stringify(state.layers)); } catch (e) {} });
-  $("op-canopy").addEventListener("input", e => { state.canopyOp = +e.target.value; vegLook(); });
-  $("op-low").addEventListener("input", e => { state.lowOp = +e.target.value; vegLook(); });
-  if (state.layers.canopy || state.layers.low) loadVeg().catch(() => {});
-  $("exag").innerHTML = `<span class="lab" style="align-self:center">Height</span>` + [1, 1.5, 2, 3].map(e => `<button data-e="${e}" aria-pressed="${e === 1}">${e}×</button>`).join("");
-  $("exag").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; const old = state.exag, ne = +b.dataset.e;
-    for (const x of $("exag").querySelectorAll("[data-e]")) x.setAttribute("aria-pressed", x === b);
-    const up = camera.position.y - groundY(camera.position); setExag(ne); camera.position.y = groundY(camera.position) + up; pinLayout(); });
-
-  // the legend folds to a small "Trails" tab when tapped; the control sheet folds to one button
-  let fold = { legend: false, sheet: false }; try { fold = { ...fold, ...JSON.parse(localStorage.getItem("mc-fold") || "{}") }; } catch (e) {}
-  const saveFold = () => { try { localStorage.setItem("mc-fold", JSON.stringify(fold)); } catch (e) {} };
-  function legend() {
-    const names = [...new Set(L.trails.map(t => t.name))].filter(n => !/driveway|\+/i.test(n) && n !== "possible trail");
-    $("legend").classList.toggle("hide", !state.layers.trails); $("legend").classList.toggle("min", fold.legend);
-    $("legend").innerHTML = `<button class="lh" aria-expanded="${!fold.legend}">Trails <span aria-hidden="true">${fold.legend ? "▸" : "▾"}</span></button>` +
-      names.map(n => `<div><i class="sw" style="background:${col(n)}"></i></div>`).join("");
-    [...$("legend").querySelectorAll("div")].forEach((d, i) => d.append(names[i]));
-  }
-  $("legend").addEventListener("click", () => { fold.legend = !fold.legend; saveFold(); legend(); });
-  function sheet() { document.querySelector(".sheet").classList.toggle("min", fold.sheet); $("fold").textContent = fold.sheet ? "Show controls ▴" : "Hide controls ▾";
-    $("fold").setAttribute("aria-expanded", !fold.sheet); $("hint").style.bottom = fold.sheet ? "70px" : ""; }
-  $("fold").addEventListener("click", () => { fold.sheet = !fold.sheet; saveFold(); sheet(); });
-  legend(); sheet();
-
   // ---- places: jump links, pins with names, and a ring painted round the foundation ----
   const bc = b => { const t = b.angle * Math.PI / 180, c = Math.cos(t), sn = Math.sin(t);
     return [b.ox + (b.w / 2 * c + b.h / 2 * sn) * b.cell, b.oy + (b.w / 2 * sn - b.h / 2 * c) * b.cell]; };
@@ -552,8 +502,6 @@ async function main() {
     const t = w3(pl.x, pl.y, pl.name.includes("foundation") ? 0.5 : 2), d = camera.position.clone().sub(t); d.y = 0;
     if (d.length() < 1) d.set(1, 0, 1); d.setLength(pl.dist); const to = t.clone().add(d); to.y = t.y + pl.up; fly(to, t, 1000);
   }
-  $("places").innerHTML = `<span class="lab" style="align-self:center">Go to</span>` + PLACES.map((p, i) => `<button data-p="${i}">${p.name}</button>`).join("");
-  $("places").addEventListener("click", e => { const b = e.target.closest("button"); if (b) goPlace(PLACES[+b.dataset.p]); });
   const pinGroup = new THREE.Group(); scene.add(pinGroup);
   for (const pl of PLACES) {
     const c = document.createElement("canvas"), g = c.getContext("2d"), f = 30; g.font = `600 ${f}px Figtree, system-ui, sans-serif`;
@@ -596,7 +544,7 @@ async function main() {
   const mid = () => { const v = [...ptrs.values()]; return [(v[0].x + v[1].x) / 2, (v[0].y + v[1].y) / 2, Math.hypot(v[0].x - v[1].x, v[0].y - v[1].y)]; };
   function busy() { busyUntil = performance.now() + 350; lowRes(true); }
   el.addEventListener("contextmenu", e => e.preventDefault());
-  el.addEventListener("pointerdown", e => { el.setPointerCapture(e.pointerId); anim = null; $("hint").style.opacity = 0; vel.yaw = vel.pitch = 0; vel.slide.set(0, 0, 0); vel.t = 0;
+  el.addEventListener("pointerdown", e => { el.setPointerCapture(e.pointerId); anim = null; closeHelp(); mapTouched(); show("places", false); vel.yaw = vel.pitch = 0; vel.slide.set(0, 0, 0); vel.t = 0;
     ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, slide: e.button === 2 || e.shiftKey }); tapStart = ptrs.size === 1 ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
     if (ptrs.size === 1 && (e.button === 2 || e.shiftKey)) startGrab(e.clientX, e.clientY);
     if (ptrs.size === 2) { pinch = mid(); startGrab(pinch[0], pinch[1]); } busy(); });
@@ -638,6 +586,147 @@ async function main() {
   function resize() { const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); pinLayout(); }
   addEventListener("resize", resize); resize();
   camera.position.copy(w3(W / 2 - 700, -900, 1500)); aim(w3(W / 2, Hm / 2));
+  // ---- controls along the edges: three icons at the bottom (Ground, Key, Places), each opening a slim strip at one side ----
+  const save = () => { try { localStorage.setItem("mc-layers", JSON.stringify(state.layers)); localStorage.setItem("mc-trails", JSON.stringify(trailOff)); } catch (e) {} };
+  let open = { key: true, sec: { trails: true, map: false, growth: false } };
+  try { const o = JSON.parse(localStorage.getItem("mc-open") || "{}"); open = { ...open, ...o, sec: { ...open.sec, ...(o.sec || {}) } }; } catch (e) {}
+  const saveOpen = () => { try { localStorage.setItem("mc-open", JSON.stringify(open)); } catch (e) {} };
+  const strips = { ground: $("ground"), key: $("key"), places: $("places") };
+  // the key on the left stays open until its icon is tapped again. Ground and Places share the right side, one at a time.
+  // On a narrow phone the key steps aside while a right-hand strip is open, and comes back when that strip closes.
+  function show(name, on) {
+    const narrow = innerWidth < 600;
+    if (name === "key") { open.key = on; saveOpen(); if (on && narrow) strips.ground.hidden = strips.places.hidden = true; }
+    else { strips[name].hidden = !on; if (on) for (const o of ["ground", "places"]) if (o !== name) strips[o].hidden = true; }
+    const right = !strips.ground.hidden || !strips.places.hidden;
+    strips.key.hidden = !open.key || (right && narrow);
+    for (const k in strips) document.querySelector(`#dock [data-open=${k}]`).setAttribute("aria-expanded", !strips[k].hidden);
+  }
+  $("dock").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { show(b.dataset.open, strips[b.dataset.open].hidden); closeHelp(); } });
+
+  // Ground: three picture bubbles. Picking one swaps the ground and closes the strip.
+  const GNAMES = [["lidar", "Lidar", "g_lidar.jpg"], ["u", "Summer photo", "g_u.jpg"], ["s", "Fall photo", "g_s.jpg"], ["w", "Winter photo", "g_w.jpg"]];
+  $("ground").innerHTML = `<div class="bubbles">` + GNAMES.map(([k, t, im]) => `<button data-gr="${k}" aria-pressed="${k === ground}"><img src="${im}" alt="">${t}</button>`).join("") + `</div>
+    <label class="sl"><span>Height above ground <b id="altV"></b></span><input type="range" id="alt" min="0.3" max="3.5" step="0.01" aria-label="Height above ground"></label>
+    <label class="sl"><span>Hills stretched <b id="exV"></b></span><input type="range" id="ex" min="1" max="3" step="0.25" aria-label="Hills stretched"></label>`;
+  // the two sliders: the camera's height above the ground (2 m to 3 km, spaced so low heights get most of the travel)
+  // and how much the hills are stretched upward (1× to 3×)
+  const fmtAlt = a => a < 1000 ? Math.round(a) + " m" : (a / 1000).toFixed(1) + " km";
+  function syncSliders() { const a = aboveGround(); $("alt").value = Math.log10(a); $("altV").textContent = fmtAlt(a); $("ex").value = state.exag; $("exV").textContent = state.exag + "×"; }
+  $("alt").addEventListener("input", e => { anim = null; mapTouched(); const a = 10 ** +e.target.value; camera.position.y = groundY(camera.position) + a; $("altV").textContent = fmtAlt(a); busy(); });
+  let exPending = 0;
+  $("ex").addEventListener("input", e => { const ne = +e.target.value; $("exV").textContent = ne + "×"; if (exPending) return;
+    exPending = requestAnimationFrame(() => { exPending = 0; const v = +$("ex").value, up = camera.position.y - groundY(camera.position); setExag(v); camera.position.y = groundY(camera.position) + up; pinLayout(); busy(); }); });
+  $("ground").addEventListener("click", async e => { const b = e.target.closest("button[data-gr]"); if (!b) return; show("ground", false); const g = b.dataset.gr; if (g === ground) return;
+    for (const x of $("ground").querySelectorAll("button")) x.setAttribute("aria-pressed", x === b);
+    $("res").textContent = "Loading the " + b.textContent.toLowerCase() + "…";
+    try { await wholeFor(g); } catch (err) { b.setAttribute("aria-pressed", false); $("res").textContent = "That picture did not load"; return; }
+    if (b.getAttribute("aria-pressed") !== "true") return;  // another choice was made while this one loaded
+    ground = g; try { localStorage.setItem("mc-ground", g); } catch (err) {} repaint(); updateLOD(); });
+
+  // Key: the map's key, where each row turns its trail or feature on or off. Tree tops and low growth step through
+  // off, see-through and solid.
+  const TRAILS = [...new Set(L.trails.map(t => t.name))].filter(n => !/driveway|\+/i.test(n) && n !== "possible trail");
+  const dashSw = (c, on, off) => `repeating-linear-gradient(90deg,${c} 0 ${on}px,transparent ${on}px ${on + off}px)`;
+  const FEAT = { map: [["property", "Property line", "rgb(150,30,30)"], ["walls", "Stone walls", dashSw("rgba(55,48,40,.9)", 5, 2.5)], ["streams", "Streams", "rgb(40,110,190)"], ["contours", "Contours, 5 ft", "#6e4623"],
+      ["mask", "Shade outside the line", "rgba(70,55,40,.9)"], ["pins", "Place names", "#ffb400"]],
+    growth: [["buildings", "Buildings", "#9a9a96"], ["canopy", "Tree tops in 3D", "linear-gradient(90deg,#145a32 50%,#78aa3c 50%)"], ["low", "Low growth in 3D", "#b5dd6a"],
+      ["trees", "Tree cover, flat", "#2f7a3c"], ["grass", "Grass and shrub", "#c4d65a"]] };
+  const opWord = op => op > 0.97 ? "solid" : "see-through";
+  function keyRow(k, t, c) { const on = state.layers[k], vg = k === "canopy" || k === "low";
+    return `<button class="pill" data-k="${k}" aria-pressed="${on}"><i class="sw" style="background:${c}"></i>${t}${vg && on ? ` <small>${opWord(k === "canopy" ? state.canopyOp : state.lowOp)}</small>` : ""}</button>`; }
+  function sec(id, title, rows) { return `<h3><button data-sec="${id}" aria-expanded="${open.sec[id]}">${title} ${open.sec[id] ? "▾" : "▸"}</button></h3>` + (open.sec[id] ? rows : ""); }
+  function key() {
+    $("key").innerHTML = sec("trails", "Trails", TRAILS.map(n => `<button class="pill" data-t="${n}" aria-pressed="${!trailOff[n]}"><i class="sw" style="background:${dashSw(col(n), 7, 3)};outline:1px solid rgba(30,25,20,.5)"></i>${n}</button>`).join("") +
+        keyRow("possible", "Possible trail", dashSw("rgb(201,159,248)", 6, 3))) +
+      sec("map", "On the map", FEAT.map.map(r => keyRow(...r)).join("")) +
+      sec("growth", "Trees and buildings", FEAT.growth.map(r => keyRow(...r)).join(""));
+  }
+  $("key").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.sec) { open.sec[b.dataset.sec] = !open.sec[b.dataset.sec]; saveOpen(); key(); return; }
+    if (b.dataset.t) { trailOff[b.dataset.t] = !trailOff[b.dataset.t]; save(); repaint(); key(); return; }
+    const k = b.dataset.k, L_ = state.layers;
+    if (k === "canopy" || k === "low") {  // off, see-through, solid, off
+      const op = k === "canopy" ? "canopyOp" : "lowOp";
+      if (!L_[k]) { L_[k] = true; state[op] = k === "canopy" ? 0.75 : 0.85; } else if (state[op] < 0.97) state[op] = 1; else L_[k] = false;
+      if (L_[k] && !veg) { b.style.opacity = .6; b.lastChild.textContent = " loading…";
+        try { await loadVeg(); } catch (err) { L_[k] = false; } }
+      vegLook(); save(); key(); return; }
+    L_[k] = !L_[k];
+    if (k === "pins") pinGroup.visible = L_.pins;
+    else if (k === "buildings") bldGroup.visible = L_.buildings;
+    else { if (L_[k] && OVER[k]) { b.style.opacity = .6; try { await need(k); } catch (err) { L_[k] = false; } } repaint(); }
+    save(); key(); });
+  if (state.layers.canopy || state.layers.low) loadVeg().catch(() => {});
+  key(); show("key", open.key);
+
+  // Places: viewpoints to stand at, and buildings to fly to. After each one a button offers to circle the building
+  // or turn all the way round where you stand.
+  const hb = buildings.find(b => b.name === "House");
+  const hf = (u, v) => { const t = hb.angle * Math.PI / 180, c = Math.cos(t), s = Math.sin(t); return [hb.ox + u * c + v * s, hb.oy + u * s - v * c]; };
+  function downhill(x, y) {  // the bearing where the land falls away most within 60 m, so a standpoint looks out over the view
+    let best = 0, lo = Infinity; for (let a = 0; a < 24; a++) { const t = a / 24 * 2 * Math.PI; let s = 0; for (const r of [20, 40, 60]) s += gAt(x + Math.sin(t) * r, Hm - (y + Math.cos(t) * r));
+      if (s < lo) { lo = s; best = t; } } return best; }
+  // stand a few metres uphill of a spot (a patio's middle), a little above eye height, and look out over it
+  function stand(x, y, back, eye, t = downhill(x, y)) { const sx = Math.sin(t), sy = Math.cos(t), p = w3(x - sx * back, y - sy * back, eye),
+      to = w3(x + sx * 30, y + sy * 30, 0); fly(p, to, 1400); return { stand: p }; }
+  const cab = buildings.find(b => b.name === "Cabin");
+  const VIEWS = [
+    { name: "Whole property", go: () => { fly(w3(W / 2 - 700, -900, 1500), w3(W / 2, Hm / 2, 0)); return { around: w3(W / 2, Hm / 2, 0), what: "the property" }; } },
+    { name: "House, cabin and barn", go: () => { const k = Math.min(2, Math.max(1, 0.9 / camera.aspect)); fly(w3(homeC[0] + 65 * k, homeC[1] - 120 * k, 65 * k), w3(homeC[0], homeC[1] - 12, 0));
+      return { around: w3(homeC[0], homeC[1] - 12, 0), what: "the buildings" }; } },
+    hb && { name: "From the fire pit patio", go: () => stand(...hf(-6, 6.3), 3.0, 2.4) },
+    hb && { name: "From the side patio", go: () => { const [x, y] = hf(14, 21.6), [hx, hy] = bc(hb); return stand(x, y, 0, 1.7, Math.atan2(x - hx, y - hy)); } },
+    cab && { name: "From the cabin", go: () => { const [x, y] = bc(cab), [hx, hy] = bc(hb), t = Math.atan2(hx - x, hy - y);  // from the cabin's door side, looking to the house
+      const p = w3(x + Math.sin(t) * 10, y + Math.cos(t) * 10, EYE), to = w3(hx, hy, 3); fly(p, to, 1400); return { stand: p }; } },
+    { name: "Straight down", go: () => { const t = focus(); fly(new THREE.Vector3(t.x, t.y + 900, t.z + 0.5), t); return null; } },
+  ].filter(Boolean);
+  const RANK = n => { const i = ["House", "Barn", "Cabin", "Old foundation"].indexOf(n); return i < 0 ? 9 : i; };
+  const OBJ = PLACES.slice().sort((a, b) => RANK(a.name) - RANK(b.name));
+  $("places").innerHTML = `<h3><span>Viewpoints</span></h3>` + VIEWS.map((v, i) => `<button class="pill" data-v="${i}">${v.name}</button>`).join("") +
+    `<h3><span>Fly to</span></h3>` + OBJ.map((p, i) => `<button class="pill" data-o="${i}">${p.name}</button>`).join("");
+  $("places").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; show("places", false); stopOrbit();
+    let o; if (b.dataset.v) o = VIEWS[+b.dataset.v].go(); else { const pl = OBJ[+b.dataset.o]; goPlace(pl); o = { around: w3(pl.x, pl.y, pl.ring ? 0.5 : 3), what: pl.name.replace(/^Old/, "the old").replace(/^(House|Barn|Cabin)$/, s => "the " + s.toLowerCase()) }; }
+    offerOrbit(o); });
+
+  // circling: the camera keeps its height and distance and goes once round the spot in about 40 seconds.
+  // Turning round: the camera stays put and turns a full circle in about 30 seconds. Any touch on the map stops either.
+  let orbitOffer = null, orbiting = false;
+  function offerOrbit(o) { orbitOffer = o; orbiting = false; $("orbit").hidden = !o; if (o) $("orbit").textContent = o.stand ? "⟳ Look all the way round" : `⟳ Circle ${o.what}`; }
+  function stopOrbit() { if (orbiting) { orbiting = false; anim = null; } if (orbitOffer) offerOrbit(orbitOffer); }
+  function mapTouched() { if (orbiting) stopOrbit(); else offerOrbit(null); }
+  $("orbit").addEventListener("click", () => {
+    if (orbiting) { stopOrbit(); return; }
+    const o = orbitOffer; if (!o) return; orbiting = true; $("orbit").textContent = "■ Stop";
+    if (o.stand) { const s = performance.now(), y0 = look.yaw;
+      anim = now => { look.yaw = y0 + (now - s) / 30000 * 2 * Math.PI; if (now - s > 30000) { anim = null; orbiting = false; offerOrbit(o); } };
+      return; }
+    const c = o.around, d = camera.position.clone().sub(c), r = Math.max(15, Math.hypot(d.x, d.z)), hgt = d.y, a0 = Math.atan2(d.x, d.z), s = performance.now(), dur = 40000;
+    anim = now => { const a = a0 + (now - s) / dur * 2 * Math.PI; camera.position.set(c.x + Math.sin(a) * r, c.y + hgt, c.z + Math.cos(a) * r); aim(c);
+      if (now - s > dur) { anim = null; orbiting = false; offerOrbit(o); } };
+  });
+
+  // compass: the needle points north on the screen; a tap turns the view to face north
+  $("compass").addEventListener("click", () => { mapTouched(); const p = camera.position.clone(); fly(p, p.clone().add(new THREE.Vector3(0, Math.tan(look.pitch) * 100, -100)), 700); });
+  // place names that would cover a more important one fade out (House first, then Barn, Cabin and the foundation)
+  const pinOrder = () => pinGroup.children.slice().sort((a, b) => RANK(a.userData.pl.name) - RANK(b.userData.pl.name));
+  const v3 = new THREE.Vector3();
+  function pinFade() { if (!pinGroup.visible) return; const H = el.clientHeight, Wd = el.clientWidth, s = 0.42 * H / (Math.max(500, H) * 2 * Math.tan(camera.fov * Math.PI / 360)), kept = [];
+    camera.updateMatrixWorld();
+    for (const sp of pinOrder()) { v3.copy(sp.position).project(camera); const x = (v3.x + 1) / 2 * Wd, y = (1 - v3.y) / 2 * H, w = sp.userData.w * s;
+      const r = [x - w / 2, y - 62 * s, x + w / 2, y - 16 * s], hit = kept.some(q => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1]);
+      sp.visible = v3.z < 1 && !hit; if (sp.visible) kept.push(r); } }
+
+  // help: shown at the start of every visit, and again from the ? in the title
+  const touch = matchMedia("(pointer: coarse)").matches;
+  const HELP = touch ? [["Drag", "look around"], ["Two fingers", "slide the land"], ["Pinch", "move closer or back"], ["Double-tap", "fly to that spot"]]
+    : [["Drag", "look around"], ["Right-drag", "slide the land"], ["Scroll wheel", "move closer or back"], ["Double-click", "fly to that spot"], ["W A S D", "walk; Q and E go down and up"]];
+  $("help").innerHTML = `<b>Moving around</b><ul>${HELP.map(([a, b]) => `<li>${a}<span>${b}</span></li>`).join("")}</ul>
+    <div class="lab" style="margin-bottom:10px">Ground, Key and Places sit along the bottom.</div><button class="ok">Got it</button>`;
+  function closeHelp() { $("help").hidden = true; }
+  $("help").addEventListener("click", e => { if (e.target.closest(".ok")) closeHelp(); });
+  $("helpBtn").addEventListener("click", () => { $("help").hidden = !$("help").hidden; });
+  $("help").hidden = false;
   // draw only while something moves or changes (taps, layer switches); a slow 2.5 per second redraw picks up tiles as they arrive.
   // A still view then costs the phone almost nothing.
   let lastLOD = 0, lastT = 0, lastDraw = 0, dirty = true; const redraw = () => { dirty = true; };
@@ -646,8 +735,8 @@ async function main() {
   renderer.setAnimationLoop(now => { const dt = Math.min(0.1, (now - (lastT || now)) / 1000); lastT = now;
     if (anim) { anim(now); busy(); } keyMove(dt); coast(dt); applyLook(); if (lowNow && now > busyUntil) { lowRes(false); dirty = true; }
     if (now - lastLOD > 250) { lastLOD = now; updateLOD(); }
-    if (dirty || now < busyUntil || now - lastDraw > 400) { renderer.render(scene, camera); lastDraw = now; dirty = false; } });
-  $("load").remove(); setTimeout(() => $("hint").style.opacity = 0, 7000);
+    if (dirty || now < busyUntil || now - lastDraw > 400) { pinFade(); if (!strips.ground.hidden && document.activeElement !== $("alt")) syncSliders(); $("needle").setAttribute("transform", `rotate(${look.yaw * 180 / Math.PI})`); renderer.render(scene, camera); lastDraw = now; dirty = false; } });
+  $("load").remove();
 }
 main().catch(err => { $("lt").textContent = "The model did not load: " + err.message; console.error(err); });
 }
