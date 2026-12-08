@@ -89,7 +89,8 @@ async function main() {
       g.beginPath(); for (const it of list) it.pts.forEach(([x, y], q) => q ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y))); g.stroke(); g.lineDashOffset = 0; };
     const rgba = (hex, a) => `rgba(${parseInt(hex.slice(1, 3), 16)},${parseInt(hex.slice(3, 5), 16)},${parseInt(hex.slice(5, 7), 16)},${a})`;
     if (lay.streams) line(L.streams, "rgb(40,110,190)", 0.3, null, "square");
-    if (lay.walls) line(L.stone_walls, "rgba(55,48,40,.78)", 0.55, [2.2, 1], "butt");
+    // stone walls: light grey dashes on a dark casing, so they read on the pale lidar and on the photos
+    if (lay.walls) { line(L.stone_walls, "rgba(25,24,22,.75)", 0.95, null, "butt"); line(L.stone_walls, "rgba(232,231,226,.95)", 0.55, [2.2, 1], "butt"); }
     if (lay.property) line(L.property_line, "rgb(150,30,30)", 0.7);
     const drive = t => /driveway/i.test(t.name);
     if (lay.trails) line(L.trails.filter(drive), "rgba(60,60,60,.7)", 0.45, [1.6, 0.8], "butt");
@@ -607,7 +608,7 @@ async function main() {
 
   // Map: five icons. Ground opens four picture bubbles; lines opens five toggles; trees, hills and height each open a slider.
   const GNAMES = [["lidar", "Lidar", "g_lidar.jpg"], ["u", "Summer", "g_u.jpg"], ["s", "Fall", "g_s.jpg"], ["w", "Winter", "g_w.jpg"]];
-  const LINES = [["property", "Property line", "rgb(150,30,30)"], ["walls", "Stone walls", dashSw("rgba(55,48,40,.9)", 5, 2.5)], ["streams", "Streams", "rgb(40,110,190)"],
+  const LINES = [["property", "Property line", "rgb(150,30,30)"], ["walls", "Stone walls", dashSw("rgba(232,231,226,.95)", 5, 2.5)], ["streams", "Streams", "rgb(40,110,190)"],
     ["contours", "Contours", "#6e4623"], ["pins", "Place names", "#ffb400"]];
   const ICON = { ground: '<path d="M12 3 2 8l10 5 10-5z"/><path d="m2 12 10 5 10-5"/><path d="m2 16 10 5 10-5"/>', lines: '<path d="M3 17l5-5 4 3 9-9"/><path d="M3 21h18"/>',
     trees: '<path d="M12 3 6 12h3l-4 6h14l-4-6h3z"/><path d="M12 18v3"/>', hills: '<path d="M2 19l6-9 4 5 3-4 7 8z"/>', height: '<path d="M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4"/>' };
