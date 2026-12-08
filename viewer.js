@@ -232,16 +232,57 @@ async function main() {
   // Wall colour is not in the data, so walls are a plain light grey.
   const bldGroup = new THREE.Group(); scene.add(bldGroup);
   const BL = new THREE.Vector3(-0.6, 0.5, 0.5).normalize();  // the buildings' own light, from the south-west, so each face shows
+  // painted walls and metal roofs for the buildings seen in the family's photos. Window spacing and board widths are typical
+  // for each kind of building; the real window positions are not in the data, so windows repeat at an even spacing.
+  // Each wall texture covers its tile width and 16 m of height (1 m below the ground to 15 m above), 64 px a metre.
+  function rng(seed) { let x = seed; return () => (x = (x * 16807) % 2147483647) / 2147483647; }
+  function wallTex(kind) {
+    const tw = kind === "barn" ? 8 : 4, c = document.createElement("canvas"); c.width = tw * 64; c.height = 1024;
+    const g = c.getContext("2d"), Y = hgt => (15 - hgt) * 64, r = rng(kind.length * 977 + 13);
+    if (kind === "house") {  // pale yellow clapboard, white-trimmed 6-over-6 windows
+      g.fillStyle = "#ecdf9f"; g.fillRect(0, 0, c.width, c.height);
+      for (let hh = 0.3; hh < 15; hh += 0.12) { g.fillStyle = "rgba(120,100,40,.35)"; g.fillRect(0, Y(hh) - 1, c.width, 1.5); g.fillStyle = "rgba(255,255,235,.35)"; g.fillRect(0, Y(hh), c.width, 1); }
+      const win = (cx, sill, ww, wh, rows, cols) => { const x0 = (cx - ww / 2) * 64, y0 = Y(sill + wh), W_ = ww * 64, H_ = wh * 64, f = 0.1 * 64;
+        g.fillStyle = "rgba(90,80,40,.35)"; g.fillRect(x0 - f - 1, y0 - f - 1, W_ + 2 * f + 3, H_ + 2 * f + 3);
+        g.fillStyle = "#f6f6f2"; g.fillRect(x0 - f, y0 - f * 1.6, W_ + 2 * f, H_ + f * 2.6);
+        g.fillStyle = "#2b333a"; g.fillRect(x0, y0, W_, H_);
+        g.fillStyle = "rgba(160,185,200,.35)"; g.fillRect(x0, y0, W_ * 0.5, H_ * 0.45);
+        g.fillStyle = "#f6f6f2";
+        for (let q = 1; q < cols; q++) g.fillRect(x0 + W_ * q / cols - 1.5, y0, 3, H_);
+        for (let q = 1; q < rows; q++) g.fillRect(x0, y0 + H_ * q / rows - (q === rows / 2 ? 3 : 1.5), W_, q === rows / 2 ? 6 : 3); };
+      win(tw / 2, 0.95, 0.85, 1.5, 4, 3); win(tw / 2, 3.75, 0.85, 1.45, 4, 3); win(tw / 2, 6.5, 0.6, 0.9, 2, 2);
+    } else {  // vertical boards: dark weathered barn boards, or new raw wood
+      const dark = kind === "barn", base = dark ? [74, 60, 48] : [184, 146, 104];
+      for (let x = 0; x < c.width;) { const bw = (dark ? 0.18 + r() * 0.14 : 0.2 + r() * 0.06) * 64, j = (r() - 0.5) * (dark ? 34 : 26);
+        g.fillStyle = `rgb(${base.map(v => Math.round(v + j)).join(",")})`; g.fillRect(x, 0, bw, c.height);
+        for (let q = 0; q < 6; q++) { g.fillStyle = dark ? `rgba(${r() < .5 ? "30,22,16" : "120,105,90"},.25)` : "rgba(120,85,50,.18)"; g.fillRect(x + r() * bw, 0, 1 + r() * 2, c.height); }
+        g.fillStyle = dark ? "rgba(15,10,6,.7)" : "rgba(80,55,30,.55)"; g.fillRect(x, 0, 2, c.height); x += bw; }
+      if (dark) { const x0 = tw * 32 - 19, y0 = Y(1.9); g.fillStyle = "#5a2e22"; g.fillRect(x0 - 5, y0 - 5, 48, 48); g.fillStyle = "#20262a"; g.fillRect(x0, y0, 38, 38);
+        g.fillStyle = "#5a2e22"; g.fillRect(x0 + 17, y0, 4, 38); g.fillRect(x0, y0 + 17, 38, 4); }
+    }
+    // stone foundation along the ground
+    for (let x = 0; x < c.width; x += 12) for (let y = Math.round(Y(0.3)); y < c.height; y += 8) { const v = 120 + (r() - 0.5) * 50; g.fillStyle = `rgb(${v},${v - 2},${v - 6})`; g.fillRect(x + ((y / 8) % 2) * 6 - 6, y, 11, 7); }
+    const t = new THREE.CanvasTexture(c); t.wrapS = THREE.RepeatWrapping; t.anisotropy = aniso; t.encoding = THREE.sRGBEncoding; return { t, tw };
+  }
+  function seamTex() { const c = document.createElement("canvas"); c.width = c.height = 32; const g = c.getContext("2d");
+    g.fillStyle = "#fff"; g.fillRect(0, 0, 32, 32); g.fillStyle = "#8d8d8d"; g.fillRect(0, 0, 3, 32); g.fillStyle = "#d4d4d4"; g.fillRect(3, 0, 2, 32);
+    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = aniso; return t; }
+  // roof colours from the photos, in linear light: dark grey on the house, silver on the barn, mid grey on the cabin
+  const LOOK = { House: { wall: "house", roof: [0.07, 0.08, 0.09] }, Barn: { wall: "barn", roof: [0.5, 0.52, 0.53] }, Cabin: { wall: "raw", roof: [0.16, 0.17, 0.18] } };
+  const wallTexs = {}, seams = seamTex();
   for (const b of buildings) {
+    const look = LOOK[b.name], wt = look && (wallTexs[look.wall] = wallTexs[look.wall] || wallTex(look.wall));
     const { w, h, cell } = b, inM = (i, j) => i >= 0 && j >= 0 && i < w && j < h && b.mask[j * w + i] === "1", R = (i, j) => b.roof[j * w + i] / 100;
-    const pos = [], col = [], base = [], idx = [], first = new Int32Array(w * h).fill(-1);
+    const pos = [], col = [], base = [], idx = [], uvs = [], first = new Int32Array(w * h).fill(-1);
     const corner = (i, j, ci, cj) => { const hc = R(i, j); let s = 0, c = 0;
       for (const [a, d] of [[ci - 1, cj - 1], [ci, cj - 1], [ci - 1, cj], [ci, cj]]) if (inM(a, d) && Math.abs(R(a, d) - hc) < 0.5) { s += R(a, d); c++; }
       return s / c; };
     const ct = Math.cos(b.angle * Math.PI / 180), sn = Math.sin(b.angle * Math.PI / 180);
-    const vert = (ci, cj, g, up, rgb) => { const x = b.ox + (ci * ct + cj * sn) * cell, y = b.oy + (ci * sn - cj * ct) * cell;
-      pos.push(x - W / 2, 0, Hm - y - Hm / 2); base.push(g, up); col.push(...rgb); return pos.length / 3 - 1; };
-    const ROOF = b.roof_rgb.map(v => Math.min(1, 2.2 * Math.pow(v / 255, 2.2)));  // the photo roof colour, lifted so the faces show
+    const vert = (ci, cj, g, up, rgb, u = 0, v = 0) => { const x = b.ox + (ci * ct + cj * sn) * cell, y = b.oy + (ci * sn - cj * ct) * cell;
+      pos.push(x - W / 2, 0, Hm - y - Hm / 2); base.push(g, up); col.push(...rgb); uvs.push(u, v); return pos.length / 3 - 1; };
+    // wall texture: u runs along the wall in tile widths, v is height above the ground
+    const wv = (ci, cj, g, up, rgb, along) => vert(ci, cj, g, up, rgb, along * cell / (wt ? wt.tw : 1), (up + 1) / 16);
+    const ROOF = look ? look.roof : b.roof_rgb.map(v => Math.min(1, 2.2 * Math.pow(v / 255, 2.2)));  // the photo roof colour, lifted so the faces show
     const quad = (v0, v1, v2, v3) => idx.push(v0, v2, v1, v1, v2, v3);
     const CN = [[0, 0], [1, 0], [0, 1], [1, 1]], top = [], fixed = [];
     // the four sides of a cell: [neighbour offset, my two corners on that side, the neighbour's matching corners]
@@ -250,23 +291,31 @@ async function main() {
     const WALLS = [[-sn, ct], [ct, sn], [sn, -ct], [-ct, -sn]].map(([e, nn]) => { const k = 0.5 + 0.6 * Math.max(0, e * BL.x - nn * BL.z); return [0.5 * k, 0.49 * k, 0.46 * k]; });
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { if (!inM(i, j)) continue; const k = j * w + i, g = b.ground[k] / 100;
       const rgb = ROOF, hs = CN.map(([a, d]) => corner(i, j, i + a, j + d));
-      first[k] = pos.length / 3; top[k] = hs; CN.forEach(([a, d], q) => vert(i + a, j + d, g, hs[q] - g, rgb)); quad(first[k], first[k] + 1, first[k] + 2, first[k] + 3);
+      // standing seams run down the slope, 45 cm apart
+      const di = hs[1] + hs[3] - hs[0] - hs[2], dj = hs[2] + hs[3] - hs[0] - hs[1], alongJ = Math.abs(di) > Math.abs(dj);
+      first[k] = pos.length / 3; top[k] = hs; CN.forEach(([a, d], q) => vert(i + a, j + d, g, hs[q] - g, rgb, ((alongJ ? j + d : i + a) * cell) / 0.45, ((alongJ ? i + a : j + d) * cell) / 4));
+      quad(first[k], first[k] + 1, first[k] + 2, first[k] + 3);
     }
+    const roofCount = idx.length;
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { if (!inM(i, j)) continue; const k = j * w + i, g = b.ground[k] / 100, hs = top[k];
       SIDES.forEach(([ni, nj, c0, c1, n0, n1], sd) => { ni += i; nj += j;
-        const [x0, y0] = CN[c0], [x1, y1] = CN[c1], WALL = WALLS[sd], v0 = pos.length / 3;
+        const [x0, y0] = CN[c0], [x1, y1] = CN[c1], WALL = wt ? WALLS[sd].map(v => v * 1.85) : WALLS[sd], v0 = pos.length / 3;
+        const a0 = sd % 2 ? j + y0 : i + x0, a1 = sd % 2 ? j + y1 : i + x1;  // distance along the wall, in cells
         if (!inM(ni, nj)) {  // outside wall down to the ground
-          quad(vert(i + x0, j + y0, g, hs[c0] - g, WALL), vert(i + x1, j + y1, g, hs[c1] - g, WALL), vert(i + x0, j + y0, g, -0.4, WALL), vert(i + x1, j + y1, g, -0.4, WALL));
+          quad(wv(i + x0, j + y0, g, hs[c0] - g, WALL, a0), wv(i + x1, j + y1, g, hs[c1] - g, WALL, a1), wv(i + x0, j + y0, g, -0.4, WALL, a0), wv(i + x1, j + y1, g, -0.4, WALL, a1));
         } else if (ni > i || nj > j) {  // a step between two roof levels, once per pair
           const nh = top[nj * w + ni]; if (Math.abs(nh[n0] - hs[c0]) < 0.05 && Math.abs(nh[n1] - hs[c1]) < 0.05) return;
-          quad(vert(i + x0, j + y0, g, hs[c0] - g, WALL), vert(i + x1, j + y1, g, hs[c1] - g, WALL), vert(i + x0, j + y0, g, nh[n0] - g, WALL), vert(i + x1, j + y1, g, nh[n1] - g, WALL));
+          quad(wv(i + x0, j + y0, g, hs[c0] - g, WALL, a0), wv(i + x1, j + y1, g, hs[c1] - g, WALL, a1), wv(i + x0, j + y0, g, nh[n0] - g, WALL, a0), wv(i + x1, j + y1, g, nh[n1] - g, WALL, a1));
         }
         for (let q = v0; q < pos.length / 3; q++) fixed[q] = 1;
       });
     }
     const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos), 3));
-    geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(col), 3)); geo.setIndex(idx);
-    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+    geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(col), 3)); geo.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(uvs), 2)); geo.setIndex(idx);
+    const mat = o => new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, ...o });
+    let mats = mat();
+    if (look) { geo.addGroup(0, roofCount, 0); geo.addGroup(roofCount, idx.length - roofCount, 1); mats = [mat({ map: seams }), mat({ map: wt.t })]; }
+    const mesh = new THREE.Mesh(geo, mats);
     mesh.userData = { base: Float32Array.from(base), rgb: Float32Array.from(col), fixed: Uint8Array.from(fixed) }; mesh.name = b.name; bldGroup.add(mesh);
   }
   function bldHeights() { const e = state.exag;
