@@ -29,6 +29,11 @@ async function main() {
     fetchProgress("lidar.jpg", 0.58, onProg), fetchProgress("layers.json", 0.2, onProg), fetchProgress("tiles.json", 0.02, onProg), fetchProgress("buildings.json", 0.02, onProg)]);
   const map = JSON.parse(await mapBlob.text()), extra = JSON.parse(await layBlob.text()), TL = JSON.parse(await tilesBlob.text()), buildings = JSON.parse(await bldBlob.text());
   const img = await createImageBitmap(imgBlob);
+  // ground picture: the lidar shading, the 2024 leaf-off photo (30 cm) or the NAIP fall leaf-on photo (60 cm), all cut to the same 35 cm tiles
+  const GROUND = { lidar: ["lidar.jpg", "t"], w: ["photo_w.jpg", "w"], s: ["photo_s.jpg", "s"] }, whole = { lidar: img };
+  let ground = "lidar"; try { const g = localStorage.getItem("mc-ground"); if (g in GROUND) ground = g; } catch (e) {}
+  async function wholeFor(g) { if (!whole[g]) whole[g] = await createImageBitmap(await get(GROUND[g][0])); return whole[g]; }
+  if (ground !== "lidar") { try { await wholeFor(ground); } catch (e) { ground = "lidar"; } }
   const W = map.width_m, Hm = map.height_m, [nx, ny] = map.grid, st = map.step_m, TM = TL.tile_m, TP = TL.tile_px;
   const hp = await pixels(hBlob), H16 = new Uint16Array(nx * ny);
   for (let k = 0; k < nx * ny; k++) H16[k] = hp.d[k * 4] * 256 + hp.d[k * 4 + 1];
@@ -113,8 +118,8 @@ async function main() {
     for (let j = 0; j < h - 1; j++) for (let i = 0; i < w - 1; i++) { const a = j * w + i, b = a + 1, c = a + w, d = c + 1; idx[m++] = a; idx[m++] = c; idx[m++] = b; idx[m++] = b; idx[m++] = c; idx[m++] = d; }
     return (sharedIndex[key] = new THREE.BufferAttribute(idx, 1)); }
   async function loadFine(t) {
-    t.loading = true;
-    const [hb, tb] = await Promise.all([get(`tiles/h_${t.c}_${t.r}.png`), get(`tiles/t_${t.c}_${t.r}.jpg`)]);
+    t.loading = true; const mode = ground;
+    const [hb, tb] = await Promise.all([get(`tiles/h_${t.c}_${t.r}.png`), get(`tiles/${GROUND[mode][1]}_${t.c}_${t.r}.jpg`)]);
     const px = await pixels(hb), base = await createImageBitmap(tb), [w, h] = t.n;
     const hz = new Float32Array(w * h); for (let q = 0; q < w * h; q++) hz[q] = (px.d[q * 4] * 256 + px.d[q * 4 + 1]) / 100;
     // skirt: one extra ring of vertices hanging 2 m down hides cracks against the coarse tiles beside it
@@ -131,7 +136,7 @@ async function main() {
     const c = document.createElement("canvas"); c.width = c.height = TP;
     const tex = new THREE.CanvasTexture(c); tex.anisotropy = aniso; tex.encoding = THREE.sRGBEncoding;
     const mat = new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide });
-    t.fine = { mesh: new THREE.Mesh(geo, mat), hz, border, w, h, c, tex, base };
+    t.fine = { mesh: new THREE.Mesh(geo, mat), hz, border, w, h, c, tex, base, mode };
     fineHeights(t); paintTile(t);
     groundGroup.add(t.fine.mesh); t.coarse.visible = false; t.loading = false;
   }
@@ -150,6 +155,10 @@ async function main() {
     na.needsUpdate = true; geo.computeBoundingSphere(); }
   function paintTile(t) { const f = t.fine, s = TP / TM; paint(f.c.getContext("2d"), TP, TP, t.x0, t.n0, s, s, f.base, 1.4); f.tex.needsUpdate = true; }
   function dropFine(t) { const f = t.fine; groundGroup.remove(f.mesh); f.mesh.geometry.dispose(); f.mesh.material.dispose(); f.tex.dispose(); t.fine = null; t.coarse.visible = true; }
+  // a tile drawn for another ground picture fetches the one now chosen
+  async function refreshTile(t) { const f = t.fine, mode = ground; f.refreshing = true;
+    try { const bm = await createImageBitmap(await get(`tiles/${GROUND[mode][1]}_${t.c}_${t.r}.jpg`)); if (t.fine === f) { f.base = bm; f.mode = mode; paintTile(t); } }
+    finally { f.refreshing = false; } }
   const NEAR = 230, FAR = 320, MAXFINE = 6;
   function updateLOD() {
     const cp = camera.position, d = t => { const cx = t.x0 + TM / 2 - W / 2, cz = t.n0 + TM / 2 - Hm / 2, dx = Math.max(0, Math.abs(cp.x - cx) - TM / 2), dz = Math.max(0, Math.abs(cp.z - cz) - TM / 2);
@@ -157,13 +166,14 @@ async function main() {
     const ranked = tiles.map(t => [d(t), t]).sort((a, b) => a[0] - b[0]);
     ranked.forEach(([dist, t], i) => { if (t.fine && (dist > FAR || i >= MAXFINE + 2)) dropFine(t); });
     const want = ranked.filter(([dist], i) => dist < NEAR && i < MAXFINE).map(r => r[1]);
+    for (const t of tiles) if (t.fine && t.fine.mode !== ground && !t.fine.refreshing) refreshTile(t).catch(() => {});
     const next = want.find(t => !t.fine && !t.loading); if (next) loadFine(next).catch(() => { next.loading = false; });
     const fine = tiles.filter(t => t.fine).length;
     $("res").textContent = fine ? `Full 35 cm detail on ${fine} tile${fine > 1 ? "s" : ""} near you` : "2023 lidar · zoom in for full 35 cm detail";
   }
 
   function repaint() {
-    paint(cg, TEX_W, TEX_H, 0, 0, TEX_W / W, TEX_H / Hm, img, 1); ctex.needsUpdate = true;
+    paint(cg, TEX_W, TEX_H, 0, 0, TEX_W / W, TEX_H / Hm, whole[ground] || img, 1); ctex.needsUpdate = true;
     for (const t of tiles) if (t.fine) paintTile(t);
     try { localStorage.setItem("mc-layers", JSON.stringify(state.layers)); } catch (e) {}
   }
@@ -317,6 +327,13 @@ async function main() {
   $("views").innerHTML = VIEWS.map((v, i) => `<button data-v="${i}">${v.name}</button>`).join("");
   $("views").addEventListener("click", e => { const b = e.target.closest("button"); if (b) VIEWS[+b.dataset.v].go(); });
 
+  const GNAMES = [["lidar", "Lidar shading"], ["w", "Winter photo 2024"], ["s", "Fall photo"]];
+  $("ground").innerHTML = `<span class="lab" style="align-self:center">Ground</span>` + GNAMES.map(([k, t]) => `<button data-gr="${k}" aria-pressed="${k === ground}">${t}</button>`).join("");
+  $("ground").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b || b.dataset.gr === ground) return; const g = b.dataset.gr;
+    for (const x of $("ground").querySelectorAll("button")) x.setAttribute("aria-pressed", x === b);
+    b.style.opacity = .6; try { await wholeFor(g); } catch (err) { b.style.opacity = ""; b.setAttribute("aria-pressed", false); return; } b.style.opacity = "";
+    if (b.getAttribute("aria-pressed") !== "true") return;  // another choice was made while this one loaded
+    ground = g; try { localStorage.setItem("mc-ground", g); } catch (err) {} repaint(); updateLOD(); });
   const LAYERS = [["trails", "Trails", "#e6007e"], ["possible", "Possible trail", col("possible trail")], ["walls", "Stone walls", "#5a5a5a"], ["streams", "Streams", "#2e7bf0"], ["property", "Property line", "#ff8c1a"],
     ["mask", "Outside shading", "rgba(70,55,40,.8)"], ["contours", "Contours 5 ft", "#6e4623"], ["trees", "Tree cover (flat, print map)", "linear-gradient(90deg,#145a32 50%,#78aa3c 50%)"], ["grass", "Grass and shrub 2022", "#c4d65a"]];
   $("layers").innerHTML = LAYERS.map(([k, t, c]) => `<button data-k="${k}" aria-pressed="${state.layers[k]}"><i class="sw" style="background:${c}"></i>${t}</button>`).join("");
