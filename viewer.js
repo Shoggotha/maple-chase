@@ -88,9 +88,6 @@ async function main() {
       g.lineWidth = mm * MM * k; g.setLineDash((dash || []).map(d => d * MM * k)); g.lineDashOffset = off * MM * k; g.lineJoin = "round"; g.lineCap = cap; g.strokeStyle = colour;
       g.beginPath(); for (const it of list) it.pts.forEach(([x, y], q) => q ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y))); g.stroke(); g.lineDashOffset = 0; };
     const rgba = (hex, a) => `rgba(${parseInt(hex.slice(1, 3), 16)},${parseInt(hex.slice(3, 5), 16)},${parseInt(hex.slice(5, 7), 16)},${a})`;
-    for (const pl of PLACES) if (pl.ring) {  // a dashed amber ring round a foundation, so it can be found on the ground
-      const sc = Math.max(1, 0.35 * sx); g.setLineDash([5 * sc, 4 * sc]); g.lineWidth = Math.max(1.5, 0.35 * sx); g.strokeStyle = "rgba(255,180,0,.95)";
-      g.beginPath(); g.arc(X(pl.x), Y(pl.y), pl.ring * sx, 0, 2 * Math.PI); g.stroke(); g.setLineDash([]); }
     if (lay.streams) line(L.streams, "rgb(40,110,190)", 0.3, null, "square");
     if (lay.walls) line(L.stone_walls, "rgba(55,48,40,.78)", 0.55, [2.2, 1], "butt");
     if (lay.property) line(L.property_line, "rgb(150,30,30)", 0.7);
@@ -472,7 +469,7 @@ async function main() {
   }
   const home = buildings.filter(b => ["House", "Cabin", "Barn"].includes(b.name));
   const homeC = home.length ? home.reduce((a, b) => [a[0] + b.ox / home.length, a[1] + b.oy / home.length], [0, 0]) : [W / 2, Hm / 2];
-  // ---- places: jump links, pins with names, and a ring painted round the foundation ----
+  // ---- places: jump links and pins with names ----
   const bc = b => { const t = b.angle * Math.PI / 180, c = Math.cos(t), sn = Math.sin(t);
     return [b.ox + (b.w / 2 * c + b.h / 2 * sn) * b.cell, b.oy + (b.w / 2 * sn - b.h / 2 * c) * b.cell]; };
   PLACES.push(
