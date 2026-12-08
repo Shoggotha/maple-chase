@@ -612,11 +612,14 @@ async function main() {
   // the two sliders: the camera's height above the ground (2 m to 3 km, spaced so low heights get most of the travel)
   // and how much the hills are stretched upward (1× to 3×)
   const fmtAlt = a => a < 1000 ? Math.round(a) + " m" : (a / 1000).toFixed(1) + " km";
-  function syncSliders() { const a = aboveGround(); $("alt").value = Math.log10(a); $("altV").textContent = fmtAlt(a); $("ex").value = state.exag; $("exV").textContent = state.exag + "×"; }
+  // the height slider follows the camera while the strip is open; the hill slider only changes when it is moved
+  function syncSliders() { const a = aboveGround(); $("alt").value = Math.log10(a); $("altV").textContent = fmtAlt(a); }
+  $("ex").value = state.exag; $("exV").textContent = state.exag + "×";
   $("alt").addEventListener("input", e => { anim = null; mapTouched(); const a = 10 ** +e.target.value; camera.position.y = groundY(camera.position) + a; $("altV").textContent = fmtAlt(a); busy(); });
-  let exPending = 0;
-  $("ex").addEventListener("input", e => { const ne = +e.target.value; $("exV").textContent = ne + "×"; if (exPending) return;
-    exPending = requestAnimationFrame(() => { exPending = 0; const v = +$("ex").value, up = camera.position.y - groundY(camera.position); setExag(v); camera.position.y = groundY(camera.position) + up; pinLayout(); busy(); }); });
+  let exPending = 0, exWant = state.exag;
+  $("ex").addEventListener("input", e => { exWant = +e.target.value; $("exV").textContent = exWant + "×"; if (exPending) return;
+    exPending = requestAnimationFrame(() => { exPending = 0; if (exWant === state.exag) return; const up = camera.position.y - groundY(camera.position);
+      setExag(exWant); camera.position.y = groundY(camera.position) + up; pinLayout(); dirty = true; busy(); }); });
   $("ground").addEventListener("click", async e => { const b = e.target.closest("button[data-gr]"); if (!b) return; show("ground", false); const g = b.dataset.gr; if (g === ground) return;
     for (const x of $("ground").querySelectorAll("button")) x.setAttribute("aria-pressed", x === b);
     $("res").textContent = "Loading the " + b.textContent.toLowerCase() + "…";
