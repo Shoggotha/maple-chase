@@ -29,6 +29,7 @@ async function main() {
     fetchProgress("lidar.jpg", 0.58, onProg), fetchProgress("layers.json", 0.2, onProg), fetchProgress("tiles.json", 0.02, onProg), fetchProgress("buildings.json", 0.02, onProg)]);
   const map = JSON.parse(await mapBlob.text()), extra = JSON.parse(await layBlob.text()), TL = JSON.parse(await tilesBlob.text()), buildings = JSON.parse(await bldBlob.text());
   const img = await createImageBitmap(imgBlob);
+  const houseGlb = fetch("house.glb", { cache: "no-cache" }).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null);
   // ground picture: the lidar shading, the 2024 leaf-off photo (30 cm) or the NAIP fall leaf-on photo (60 cm), all cut to the same 35 cm tiles
   const GROUND = { lidar: ["lidar.jpg", "t"], w: ["photo_w.jpg", "w"], s: ["photo_s.jpg", "s"] }, whole = { lidar: img };
   let ground = "lidar"; try { const g = localStorage.getItem("mc-ground"); if (g in GROUND) ground = g; } catch (e) {}
@@ -201,16 +202,28 @@ async function main() {
     geo.setAttribute("color", new THREE.BufferAttribute(cols, 3)); geo.setIndex(new THREE.BufferAttribute(idx, 1));
     canopy = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, side: THREE.DoubleSide }));
     canopy.userData = { top: Float32Array.from(top), gnd: Float32Array.from(gnd) };
-    // low growth: one small square per 1 m cell, at its own height above the ground
-    const lp = [], li = []; let m = 0;
-    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const k = j * w + i, lv = cp.d[k * 4 + 2]; if (!lv) continue;
-      const x = (i + .5) * B, n = (j + .5) * B, hh = lv * 0.02, s = B * 0.48;
-      for (const [dx, dn] of [[-s, -s], [s, -s], [-s, s], [s, s]]) lp.push(x + dx, n + dn, hh);
-      li.push(m, m + 2, m + 1, m + 1, m + 2, m + 3); m += 4; }
-    const lpos = new Float32Array(m * 3), lmeta = new Float32Array(m * 2);
-    for (let q = 0; q < m; q++) { lpos[q * 3] = lp[q * 3] - W / 2; lpos[q * 3 + 2] = lp[q * 3 + 1] - Hm / 2; lmeta[q * 2] = lp[q * 3 + 2]; lmeta[q * 2 + 1] = gAt(lp[q * 3], lp[q * 3 + 1]); }
-    const lgeo = new THREE.BufferGeometry(); lgeo.setAttribute("position", new THREE.BufferAttribute(lpos, 3)); lgeo.setIndex(new THREE.BufferAttribute(new Uint32Array(li), 1));
-    low = new THREE.Mesh(lgeo, new THREE.MeshLambertMaterial({ color: 0xb5dd6a, transparent: true, side: THREE.DoubleSide })); low.userData = { meta: lmeta };
+    // low growth: a surface like the canopy's, from the 1 m cells where the lidar found growth 0.5 to 3 m tall. Most of those cells
+    // stand alone, so each one spreads to its neighbours with falling height and the result is smoothed once: single stems become
+    // soft mounds and thickets become blotches. Cells just outside a patch sit 5 cm above the ground, so each patch rises from it.
+    // Colour runs from pale green (low) to dark green (3 m).
+    const H0 = new Float32Array(w * h), D = new Float32Array(w * h), S = new Float32Array(w * h);
+    for (let k = 0; k < w * h; k++) H0[k] = cp.d[k * 4 + 2] * 0.02;
+    const nb = (i, j, f) => { for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) { const a = i + di, c = j + dj; if (a >= 0 && c >= 0 && a < w && c < h) f(c * w + a, di, dj); } };
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { let mx = 0; nb(i, j, (k, di, dj) => { const wt = di && dj ? 0.45 : di || dj ? 0.65 : 1; mx = Math.max(mx, H0[k] * wt); }); D[j * w + i] = mx; }
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { let sum = 0, n = 0; nb(i, j, k => { sum += D[k]; n++; }); S[j * w + i] = D[j * w + i] ? Math.max(D[j * w + i] * 0.6, sum / n) : 0; }
+    const lid = new Int32Array(w * h).fill(-1), lx = [], ln = [], lhh = [];
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const k = j * w + i; let hh = S[k];
+      if (!hh) { let near = false; nb(i, j, q => { if (S[q]) near = true; }); if (!near) continue; hh = 0.05; }
+      lid[k] = lx.length; lx.push((i + .5) * B); ln.push((j + .5) * B); lhh.push(hh); }
+    const li = [];
+    for (let j = 0; j < h - 1; j++) for (let i = 0; i < w - 1; i++) { const a = lid[j * w + i], b = lid[j * w + i + 1], c = lid[(j + 1) * w + i], d = lid[(j + 1) * w + i + 1];
+      if (a < 0 || b < 0 || c < 0 || d < 0 || (lhh[a] + lhh[b] + lhh[c] + lhh[d]) < 0.25) continue; li.push(a, c, b, b, c, d); }
+    const m = lx.length, lpos = new Float32Array(m * 3), lmeta = new Float32Array(m * 2), lcol = new Float32Array(m * 3);
+    for (let q = 0; q < m; q++) { lpos[q * 3] = lx[q] - W / 2; lpos[q * 3 + 2] = ln[q] - Hm / 2; lmeta[q * 2] = lhh[q]; lmeta[q * 2 + 1] = gAt(lx[q], ln[q]);
+      const t = Math.min(1, lhh[q] / 3); lcol[q * 3] = 0.52 - 0.44 * t; lcol[q * 3 + 1] = 0.72 - 0.47 * t; lcol[q * 3 + 2] = 0.16 - 0.1 * t; }
+    const lgeo = new THREE.BufferGeometry(); lgeo.setAttribute("position", new THREE.BufferAttribute(lpos, 3)); lgeo.setAttribute("color", new THREE.BufferAttribute(lcol, 3));
+    lgeo.setIndex(new THREE.BufferAttribute(new Uint32Array(li), 1));
+    low = new THREE.Mesh(lgeo, new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, side: THREE.DoubleSide })); low.userData = { meta: lmeta };
     scene.add(canopy, low); veg = true; vegHeights(); vegLook();
   }
   function vegHeights() {
@@ -355,8 +368,41 @@ async function main() {
     const mesh = new THREE.Mesh(geo, mats);
     mesh.userData = { base: Float32Array.from(base), rgb: Float32Array.from(col), fixed: Uint8Array.from(fixed) }; mesh.name = b.name; bldGroup.add(mesh);
   }
+  // ---- the house, modelled in Blender from the family's photos (build_house.py); it replaces the lidar house when it loads ----
+  // house.glb is in the house's own frame: x along the main walls, y up, z across; turned and placed on the lidar footprint.
+  function parseGLB(ab) {
+    const dv = new DataView(ab), jl = dv.getUint32(12, true), js = JSON.parse(new TextDecoder().decode(new Uint8Array(ab, 20, jl))), bin = 20 + jl + 8;
+    const acc = i => { const a = js.accessors[i], bv = js.bufferViews[a.bufferView], n = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 }[a.type];
+      const T = { 5126: Float32Array, 5125: Uint32Array, 5123: Uint16Array, 5121: Uint8Array }[a.componentType], off = bin + (bv.byteOffset || 0) + (a.byteOffset || 0);
+      return new T(ab.slice(off, off + a.count * n * T.BYTES_PER_ELEMENT)); };
+    const lap = (() => { const c = document.createElement("canvas"); c.width = 64; c.height = 128; const g = c.getContext("2d");  // 1 m of clapboard, 8 boards
+      for (let q = 0; q < 8; q++) { const y = q * 16, gr = g.createLinearGradient(0, y, 0, y + 16); gr.addColorStop(0, "#f4f4f4"); gr.addColorStop(1, "#ffffff");
+        g.fillStyle = gr; g.fillRect(0, y, 64, 16); g.fillStyle = "#a8a8a8"; g.fillRect(0, y + 14, 64, 2); }
+      const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = aniso; return t; })();
+    const seamM = seams.clone(); seamM.repeat.set(1 / 0.45, 1); seamM.needsUpdate = true;
+    const grp = new THREE.Group();
+    for (const me of js.meshes) for (const pr of me.primitives) {
+      const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(acc(pr.attributes.POSITION), 3));
+      if (pr.attributes.NORMAL !== undefined) geo.setAttribute("normal", new THREE.BufferAttribute(acc(pr.attributes.NORMAL), 3));
+      if (pr.attributes.TEXCOORD_0 !== undefined) geo.setAttribute("uv", new THREE.BufferAttribute(acc(pr.attributes.TEXCOORD_0), 2));
+      if (pr.indices !== undefined) geo.setIndex(new THREE.BufferAttribute(acc(pr.indices), 1));
+      const md = js.materials[pr.material] || {}, cf = (md.pbrMetallicRoughness || {}).baseColorFactor || [0.8, 0.8, 0.8, 1];
+      const col_ = new THREE.Color(cf[0], cf[1], cf[2]), mat = new THREE.MeshLambertMaterial({ color: col_, emissive: col_.clone().multiplyScalar(0.3), side: THREE.DoubleSide });
+      if (md.name === "Siding") mat.map = lap;
+      if (md.name === "Roof") mat.map = seamM;
+      if (md.name === "Screen") { mat.transparent = true; mat.opacity = 0.8; }
+      grp.add(new THREE.Mesh(geo, mat));
+    }
+    return grp;
+  }
+  try { const ab = await houseGlb, hb = buildings.find(b => b.name === "House");
+    if (ab && hb) { const grp = parseGLB(ab); grp.name = "House model"; grp.rotation.y = hb.angle * Math.PI / 180;
+      grp.userData = { glb: true, gz: 27.5, ox: hb.ox, oy: hb.oy }; bldGroup.remove(bldGroup.getObjectByName("House")); bldGroup.add(grp); } }
+  catch (err) { console.warn("house model not loaded", err); }
   function bldHeights() { const e = state.exag;
-    for (const m of bldGroup.children) { const g = m.geometry, p = g.attributes.position.array, { base: bs, rgb, fixed } = m.userData;
+    for (const m of bldGroup.children) {
+      if (m.userData.glb) { const d = m.userData, p = P(d.ox, Hm - d.oy, d.gz * e); m.position.set(p[0], p[1], p[2]); continue; }
+      const g = m.geometry, p = g.attributes.position.array, { base: bs, rgb, fixed } = m.userData;
       for (let q = 0; q < bs.length / 2; q++) p[q * 3 + 1] = bs[q * 2] * e + bs[q * 2 + 1];
       g.attributes.position.needsUpdate = true; g.computeVertexNormals(); g.computeBoundingSphere();
       const nrm = g.attributes.normal.array, c = g.attributes.color.array;
