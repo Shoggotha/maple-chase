@@ -286,7 +286,14 @@ async function main() {
     const look = LOOK[b.name];
     const { w, h, cell } = b, inM = (i, j) => i >= 0 && j >= 0 && i < w && j < h && b.mask[j * w + i] === "1", R = (i, j) => b.roof[j * w + i] / 100;
     const pos = [], col = [], base = [], idx = [], uvs = [], first = new Int32Array(w * h).fill(-1);
-    const corner = (i, j, ci, cj) => { const hc = R(i, j); let s = 0, c = 0;
+    // a tightened building (barn, cabin) carries its roof as straight planes: each region has a profile of knots along one
+    // grid axis, and a box (the cabin chimney) is flat on top. Its corners come straight from those planes, so ridges stay sharp.
+    const T = b.tight, inR = (r, i, j) => i >= r.i0 && i < r.i1 && j >= r.j0 && j < r.j1;
+    const prof = (ks, p) => { let q = 1; while (q < ks.length - 1 && p > ks[q][0]) q++; const [p0, z0] = ks[q - 1], [p1, z1] = ks[q];
+      return (z0 + (z1 - z0) * Math.min(1, Math.max(0, (p - p0) / (p1 - p0)))) / 100; };
+    const tightZ = (i, j, ci, cj) => { for (const x of T.boxes) if (inR(x, i, j)) return x.z / 100;
+      for (const r of T.regions) if (inR(r, i, j)) return prof(r.knots, r.axis === "j" ? cj : ci); return R(i, j); };
+    const corner = (i, j, ci, cj) => { if (T) return tightZ(i, j, ci, cj); const hc = R(i, j); let s = 0, c = 0;
       for (const [a, d] of [[ci - 1, cj - 1], [ci, cj - 1], [ci - 1, cj], [ci, cj]]) if (inM(a, d) && Math.abs(R(a, d) - hc) < 0.5) { s += R(a, d); c++; }
       return s / c; };
     const ct = Math.cos(b.angle * Math.PI / 180), sn = Math.sin(b.angle * Math.PI / 180);
@@ -663,7 +670,7 @@ async function main() {
     { name: "Whole property", go: () => { fly(w3(W / 2 - 700, -900, 1500), w3(W / 2, Hm / 2, 0)); return { around: w3(W / 2, Hm / 2, 0), what: "the property" }; } },
     { name: "House, cabin and barn", go: () => { const k = Math.min(2, Math.max(1, 0.9 / camera.aspect)); fly(w3(homeC[0] + 65 * k, homeC[1] - 120 * k, 65 * k), w3(homeC[0], homeC[1] - 12, 0));
       return { around: w3(homeC[0], homeC[1] - 12, 0), what: "the buildings" }; } },
-    hb && { name: "From the fire pit patio", go: () => stand(...hf(-6, 6.3), 3.0, 2.4) },
+    hb && { name: "From the fire pit patio", go: () => stand(...hf(-7.8, 8.5), 3.0, 2.4) },
     hb && { name: "From the side patio", go: () => { const [x, y] = hf(14, 21.6), [hx, hy] = bc(hb); return stand(x, y, 0, 1.7, Math.atan2(x - hx, y - hy)); } },
     cab && { name: "From the cabin", go: () => { const [x, y] = bc(cab), [hx, hy] = bc(hb), t = Math.atan2(hx - x, hy - y);  // from the cabin's door side, looking to the house
       const p = w3(x + Math.sin(t) * 10, y + Math.cos(t) * 10, EYE), to = w3(hx, hy, 3); fly(p, to, 1400); return { stand: p }; } },
