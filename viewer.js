@@ -229,49 +229,61 @@ async function main() {
   // ---- buildings (house, cabin, barn, long building): roofs from the 2023 lidar surface at 35 cm, resampled on a 25 cm grid turned to line up with
   // each building's walls. Roof colour is the median of the 2024 leaf-off photo over the roof. Each footprint cell is one roof square. A corner averages the cells around it that sit within 0.5 m of this cell,
   // so roof planes stay smooth and a step between roof levels stays a step. Walls drop from the roof edge to the bare earth.
-  // Wall colour is not in the data, so walls are a plain light grey.
+  // The house and barn are painted from family photos (below); the other buildings keep plain light grey walls.
   const bldGroup = new THREE.Group(); scene.add(bldGroup);
   const BL = new THREE.Vector3(-0.6, 0.5, 0.5).normalize();  // the buildings' own light, from the south-west, so each face shows
-  // painted walls and metal roofs for the buildings seen in the family's photos. Window spacing and board widths are typical
-  // for each kind of building; the real window positions are not in the data, so windows repeat at an even spacing.
-  // Each wall texture covers its tile width and 16 m of height (1 m below the ground to 15 m above), 64 px a metre.
+  // painted walls and metal roofs for the house and barn, from the family's photos. The real window positions are not in
+  // the data, so house windows repeat every 4 m along each wall; corner boards go on the ends of each wall run. The barn's
+  // gable ends get its plank doors, transom and loft window; its long sides get small windows every 4 m.
+  // A wall texture covers 16 m of height (1 m below the ground to 15 m above) at 64 px a metre.
   function rng(seed) { let x = seed; return () => (x = (x * 16807) % 2147483647) / 2147483647; }
   function wallTex(kind) {
-    const tw = kind === "barn" ? 8 : 4, c = document.createElement("canvas"); c.width = tw * 64; c.height = 1024;
-    const g = c.getContext("2d"), Y = hgt => (15 - hgt) * 64, r = rng(kind.length * 977 + 13);
-    if (kind === "house") {  // pale yellow clapboard, white-trimmed 6-over-6 windows
-      g.fillStyle = "#ecdf9f"; g.fillRect(0, 0, c.width, c.height);
-      for (let hh = 0.3; hh < 15; hh += 0.12) { g.fillStyle = "rgba(120,100,40,.35)"; g.fillRect(0, Y(hh) - 1, c.width, 1.5); g.fillStyle = "rgba(255,255,235,.35)"; g.fillRect(0, Y(hh), c.width, 1); }
-      const win = (cx, sill, ww, wh, rows, cols) => { const x0 = (cx - ww / 2) * 64, y0 = Y(sill + wh), W_ = ww * 64, H_ = wh * 64, f = 0.1 * 64;
-        g.fillStyle = "rgba(90,80,40,.35)"; g.fillRect(x0 - f - 1, y0 - f - 1, W_ + 2 * f + 3, H_ + 2 * f + 3);
-        g.fillStyle = "#f6f6f2"; g.fillRect(x0 - f, y0 - f * 1.6, W_ + 2 * f, H_ + f * 2.6);
-        g.fillStyle = "#2b333a"; g.fillRect(x0, y0, W_, H_);
-        g.fillStyle = "rgba(160,185,200,.35)"; g.fillRect(x0, y0, W_ * 0.5, H_ * 0.45);
-        g.fillStyle = "#f6f6f2";
-        for (let q = 1; q < cols; q++) g.fillRect(x0 + W_ * q / cols - 1.5, y0, 3, H_);
-        for (let q = 1; q < rows; q++) g.fillRect(x0, y0 + H_ * q / rows - (q === rows / 2 ? 3 : 1.5), W_, q === rows / 2 ? 6 : 3); };
-      win(tw / 2, 0.95, 0.85, 1.5, 4, 3); win(tw / 2, 3.75, 0.85, 1.45, 4, 3); win(tw / 2, 6.5, 0.6, 0.9, 2, 2);
-    } else {  // vertical boards: dark weathered barn boards, or new raw wood
-      const dark = kind === "barn", base = dark ? [74, 60, 48] : [184, 146, 104];
-      for (let x = 0; x < c.width;) { const bw = (dark ? 0.18 + r() * 0.14 : 0.2 + r() * 0.06) * 64, j = (r() - 0.5) * (dark ? 34 : 26);
-        g.fillStyle = `rgb(${base.map(v => Math.round(v + j)).join(",")})`; g.fillRect(x, 0, bw, c.height);
-        for (let q = 0; q < 6; q++) { g.fillStyle = dark ? `rgba(${r() < .5 ? "30,22,16" : "120,105,90"},.25)` : "rgba(120,85,50,.18)"; g.fillRect(x + r() * bw, 0, 1 + r() * 2, c.height); }
-        g.fillStyle = dark ? "rgba(15,10,6,.7)" : "rgba(80,55,30,.55)"; g.fillRect(x, 0, 2, c.height); x += bw; }
-      if (dark) { const x0 = tw * 32 - 19, y0 = Y(1.9); g.fillStyle = "#5a2e22"; g.fillRect(x0 - 5, y0 - 5, 48, 48); g.fillStyle = "#20262a"; g.fillRect(x0, y0, 38, 38);
-        g.fillStyle = "#5a2e22"; g.fillRect(x0 + 17, y0, 4, 38); g.fillRect(x0, y0 + 17, 38, 4); }
+    const fit = kind === "barnEnd", tw = fit ? 14 : 4, corner = kind === "house", c = document.createElement("canvas");
+    c.width = tw * 64 * (corner ? 2 : 1); c.height = 1024;
+    const g = c.getContext("2d"), Y = hgt => (15 - hgt) * 64, X = m => m * 64, r = rng(kind.length * 977 + 13), WW = tw * 64;
+    const rect = (col, x, y, w_, h_) => { g.fillStyle = col; g.fillRect(x, y, w_, h_); };
+    const panes = (x0, y0, w_, h_, cols, rows, bar, col) => { for (let q = 1; q < cols; q++) rect(col, x0 + w_ * q / cols - bar / 2, y0, bar, h_);
+      for (let q = 1; q < rows; q++) rect(col, x0, y0 + h_ * q / rows - bar / 2, w_, bar); };
+    const lap = (exp, rgb, jit, shadow) => { for (let hh = -1; hh < 15; hh += exp) { const j = (r() - 0.5) * jit;
+      rect(`rgb(${rgb.map(v => Math.round(v + j)).join(",")})`, 0, Y(hh + exp), WW, exp * 64 + 1); rect(shadow, 0, Y(hh) - 2, WW, 2);
+      if (kind !== "house") for (let q = 0; q < 3; q++) rect("rgba(70,50,30,.10)", r() * WW, Y(hh + exp), 20 + r() * 120, exp * 64); } };
+    if (kind === "house") {  // pale yellow narrow clapboard, white-trimmed 6-over-6 windows with a cap over each
+      lap(0.11, [242, 230, 160], 3, "rgba(150,130,70,.4)");
+      const win = (cx, sill, ww, wh) => { const x0 = X(cx - ww / 2), y0 = Y(sill + wh), W_ = X(ww), H_ = X(wh), f = 7;
+        rect("rgba(100,85,40,.35)", x0 - f - 2, y0 - f - 2, W_ + 2 * f + 5, H_ + 2 * f + 5);
+        rect("#f7f7f3", x0 - f, y0 - f, W_ + 2 * f, H_ + 2 * f + 3); rect("#f7f7f3", x0 - f - 3, y0 - f - 9, W_ + 2 * f + 6, 9); rect("#3a3d3f", x0 - f - 4, y0 - f - 11, W_ + 2 * f + 8, 2);
+        rect("#2a3238", x0, y0, W_, H_); rect("rgba(150,180,205,.32)", x0, y0, W_ * 0.55, H_ * 0.5);
+        panes(x0, y0, W_, H_ / 2, 3, 2, 3, "#f7f7f3"); panes(x0, y0 + H_ / 2, W_, H_ / 2, 3, 2, 3, "#f7f7f3"); rect("#f7f7f3", x0, y0 + H_ / 2 - 3, W_, 6); };
+      win(2, 0.9, 0.95, 1.6); win(2, 3.7, 0.95, 1.5);
+      rect("#8e8d88", 0, Y(0.3), WW, c.height);  // concrete foundation
+      rect("#f7f7f3", WW, 0, WW, c.height);  // white corner board, used at the ends of each wall
+    } else {  // barn: natural horizontal lap boards, tan on the gable ends and weathered grey-brown on the long sides
+      const end = kind === "barnEnd";
+      lap(0.2, end ? [200, 158, 112] : [108, 92, 76], end ? 16 : 22, end ? "rgba(90,60,30,.55)" : "rgba(30,22,16,.6)");
+      for (let q = 0; q < (end ? 40 : 30); q++) rect(end ? "rgba(110,80,50,.12)" : "rgba(160,150,140,.10)", r() * WW, Y(1 + r() * 9), 2 + r() * 4, 40 + r() * 200);
+      const frame = "#6b3a2a", glass = "#22282c";
+      if (end) {
+        const dx = X(0.58 * tw), dw = X(3), dh = X(3.2), d0 = dx - dw / 2;  // double plank doors with a transom over them
+        rect("#a88c66", d0 - 8, Y(3.2) - 8, dw + 16, dh + 8);
+        for (let x = 0; x < dw; x += 13) rect(`rgb(${206 + (r() - .5) * 18},${182 + (r() - .5) * 18},${140 + (r() - .5) * 18})`, d0 + x, Y(3.2), 12, dh);
+        rect("rgba(70,50,30,.6)", dx - 1.5, Y(3.2), 3, dh);
+        for (const hh of [0.4, 1.6, 2.8]) { rect("#3b3b3b", d0 + 2, Y(hh), 34, 4); rect("#3b3b3b", d0 + dw - 36, Y(hh), 34, 4); }
+        const tx = dx - X(1.3); rect(frame, tx - 5, Y(3.85) - 5, X(2.6) + 10, X(0.45) + 10); rect(glass, tx, Y(3.85), X(2.6), X(0.45)); panes(tx, Y(3.85), X(2.6), X(0.45), 4, 1, 4, frame);
+        const lw = X(0.75), lh = X(1.25), lx = X(0.5 * tw) - lw / 2, ly = Y(8.2); rect(frame, lx - 6, ly - 6, lw + 12, lh + 12); rect(glass, lx, ly, lw, lh); panes(lx, ly, lw, lh, 3, 4, 4, frame);
+        const sx = X(0.88 * tw); for (let x = 0; x < X(1.1); x += 13) rect(`rgb(${196 + (r() - .5) * 18},${170 + (r() - .5) * 18},${128 + (r() - .5) * 18})`, sx + x, Y(2.2), 12, X(2.2));
+      } else { const lx = X(2) - 16, ly = Y(2.1); rect(frame, lx - 5, ly - 5, 42, 48); rect(glass, lx, ly, 32, 38); panes(lx, ly, 32, 38, 2, 2, 3, frame); }
+      for (let x = 0; x < WW; x += 12) for (let y = Math.round(Y(0.3)); y < c.height; y += 8) { const v = 120 + (r() - 0.5) * 50; rect(`rgb(${v},${v - 2},${v - 6})`, x + ((y / 8) % 2) * 6 - 6, y, 11, 7); }
     }
-    // stone foundation along the ground
-    for (let x = 0; x < c.width; x += 12) for (let y = Math.round(Y(0.3)); y < c.height; y += 8) { const v = 120 + (r() - 0.5) * 50; g.fillStyle = `rgb(${v},${v - 2},${v - 6})`; g.fillRect(x + ((y / 8) % 2) * 6 - 6, y, 11, 7); }
-    const t = new THREE.CanvasTexture(c); t.wrapS = THREE.RepeatWrapping; t.anisotropy = aniso; t.encoding = THREE.sRGBEncoding; return { t, tw };
+    const t = new THREE.CanvasTexture(c); t.anisotropy = aniso; t.encoding = THREE.sRGBEncoding; return { t, tw, corner, fit };
   }
   function seamTex() { const c = document.createElement("canvas"); c.width = c.height = 32; const g = c.getContext("2d");
     g.fillStyle = "#fff"; g.fillRect(0, 0, 32, 32); g.fillStyle = "#8d8d8d"; g.fillRect(0, 0, 3, 32); g.fillStyle = "#d4d4d4"; g.fillRect(3, 0, 2, 32);
     const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = aniso; return t; }
-  // roof colours from the photos, in linear light: dark grey on the house, silver on the barn, mid grey on the cabin
-  const LOOK = { House: { wall: "house", roof: [0.07, 0.08, 0.09] }, Barn: { wall: "barn", roof: [0.5, 0.52, 0.53] }, Cabin: { wall: "raw", roof: [0.16, 0.17, 0.18] } };
-  const wallTexs = {}, seams = seamTex();
+  // roof colours from the photos, in linear light: dark grey on the house, light silver on the barn
+  const LOOK = { House: { side: "house", end: "house", roof: [0.07, 0.08, 0.09] }, Barn: { side: "barnSide", end: "barnEnd", roof: [0.5, 0.52, 0.53] } };
+  const wallTexs = {}, seams = seamTex(), wtex = k => wallTexs[k] = wallTexs[k] || wallTex(k);
   for (const b of buildings) {
-    const look = LOOK[b.name], wt = look && (wallTexs[look.wall] = wallTexs[look.wall] || wallTex(look.wall));
+    const look = LOOK[b.name];
     const { w, h, cell } = b, inM = (i, j) => i >= 0 && j >= 0 && i < w && j < h && b.mask[j * w + i] === "1", R = (i, j) => b.roof[j * w + i] / 100;
     const pos = [], col = [], base = [], idx = [], uvs = [], first = new Int32Array(w * h).fill(-1);
     const corner = (i, j, ci, cj) => { const hc = R(i, j); let s = 0, c = 0;
@@ -280,11 +292,10 @@ async function main() {
     const ct = Math.cos(b.angle * Math.PI / 180), sn = Math.sin(b.angle * Math.PI / 180);
     const vert = (ci, cj, g, up, rgb, u = 0, v = 0) => { const x = b.ox + (ci * ct + cj * sn) * cell, y = b.oy + (ci * sn - cj * ct) * cell;
       pos.push(x - W / 2, 0, Hm - y - Hm / 2); base.push(g, up); col.push(...rgb); uvs.push(u, v); return pos.length / 3 - 1; };
-    // wall texture: u runs along the wall in tile widths, v is height above the ground
-    const wv = (ci, cj, g, up, rgb, along) => vert(ci, cj, g, up, rgb, along * cell / (wt ? wt.tw : 1), (up + 1) / 16);
+    const wv = (ci, cj, g, up, rgb, u) => vert(ci, cj, g, up, rgb, u, (up + 1) / 16);  // v is height above the ground
     const ROOF = look ? look.roof : b.roof_rgb.map(v => Math.min(1, 2.2 * Math.pow(v / 255, 2.2)));  // the photo roof colour, lifted so the faces show
     const quad = (v0, v1, v2, v3) => idx.push(v0, v2, v1, v1, v2, v3);
-    const CN = [[0, 0], [1, 0], [0, 1], [1, 1]], top = [], fixed = [];
+    const CN = [[0, 0], [1, 0], [0, 1], [1, 1]], top = [], fixed = []; let sdi = 0, sdj = 0;
     // the four sides of a cell: [neighbour offset, my two corners on that side, the neighbour's matching corners]
     const SIDES = [[0, -1, 0, 1, 2, 3], [1, 0, 1, 3, 0, 2], [0, 1, 3, 2, 1, 0], [-1, 0, 2, 0, 3, 1]];
     // walls line up with the grid, so each side's outward direction is known: shade it once from the building light
@@ -292,29 +303,53 @@ async function main() {
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { if (!inM(i, j)) continue; const k = j * w + i, g = b.ground[k] / 100;
       const rgb = ROOF, hs = CN.map(([a, d]) => corner(i, j, i + a, j + d));
       // standing seams run down the slope, 45 cm apart
-      const di = hs[1] + hs[3] - hs[0] - hs[2], dj = hs[2] + hs[3] - hs[0] - hs[1], alongJ = Math.abs(di) > Math.abs(dj);
+      const di = hs[1] + hs[3] - hs[0] - hs[2], dj = hs[2] + hs[3] - hs[0] - hs[1], alongJ = Math.abs(di) > Math.abs(dj); sdi += Math.abs(di); sdj += Math.abs(dj);
       first[k] = pos.length / 3; top[k] = hs; CN.forEach(([a, d], q) => vert(i + a, j + d, g, hs[q] - g, rgb, ((alongJ ? j + d : i + a) * cell) / 0.45, ((alongJ ? i + a : j + d) * cell) / 4));
       quad(first[k], first[k] + 1, first[k] + 2, first[k] + 3);
     }
     const roofCount = idx.length;
+    // the roof slopes along i or j; the walls across the ridge are the gable ends. Extent of the footprint along each axis, in cells
+    const slopeI = sdi > sdj, ext = [[w, 0], [h, 0]];
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) if (inM(i, j)) { ext[0][0] = Math.min(ext[0][0], i); ext[0][1] = Math.max(ext[0][1], i + 1); ext[1][0] = Math.min(ext[1][0], j); ext[1][1] = Math.max(ext[1][1], j + 1); }
+    const wallMats = [];  // one material per wall texture this building uses
+    function wallU(sd, a0, a1, isEnd) {  // texture u for both ends of one wall square, and which wall texture it uses
+      if (!look) return [0, 0, -1];
+      const key = (sd % 2 === 0) === slopeI ? look.end : look.side, t = wtex(key); let m = wallMats.indexOf(key); if (m < 0) { wallMats.push(key); m = wallMats.length - 1; }
+      if (t.fit) { const [lo, hi] = ext[sd % 2]; return [(a0 - lo) / (hi - lo), (a1 - lo) / (hi - lo), m]; }
+      if (t.corner && isEnd) return [0.72, 0.78, m];
+      const m0 = a0 * cell, m1 = a1 * cell, base = Math.floor(Math.min(m0, m1) / t.tw + 1e-6) * t.tw, s_ = t.tw * (t.corner ? 2 : 1);
+      return [(m0 - base) / s_, (m1 - base) / s_, m];
+    }
+    const wallIdx = [];  // wall triangles, per wall texture
+    let wq = -1;
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { if (!inM(i, j)) continue; const k = j * w + i, g = b.ground[k] / 100, hs = top[k];
       SIDES.forEach(([ni, nj, c0, c1, n0, n1], sd) => { ni += i; nj += j;
-        const [x0, y0] = CN[c0], [x1, y1] = CN[c1], WALL = wt ? WALLS[sd].map(v => v * 1.85) : WALLS[sd], v0 = pos.length / 3;
+        const [x0, y0] = CN[c0], [x1, y1] = CN[c1], WALL = look ? WALLS[sd].map(v => Math.min(1, 0.5 + v * 0.95)) : WALLS[sd], v0 = pos.length / 3;
         const a0 = sd % 2 ? j + y0 : i + x0, a1 = sd % 2 ? j + y1 : i + x1;  // distance along the wall, in cells
+        const dI = sd % 2 ? 0 : 1, dJ = sd % 2 ? 1 : 0, oI = ni - i, oJ = nj - j;
+        // a corner board goes on the last cell of a straight run of outside wall at least 2 m long; short steps in the outline get none
+        const open = (p, q) => inM(p, q) && !inM(p + oI, q + oJ), run = s_ => { let n = 0; while (open(i + (n + 1) * s_ * dI, j + (n + 1) * s_ * dJ)) n++; return n; };
+        const rA = run(-1), rB = run(1), runEnd = (rA === 0 || rB === 0) && rA + rB + 1 >= 8;
+        const i0 = idx.length;
         if (!inM(ni, nj)) {  // outside wall down to the ground
-          quad(wv(i + x0, j + y0, g, hs[c0] - g, WALL, a0), wv(i + x1, j + y1, g, hs[c1] - g, WALL, a1), wv(i + x0, j + y0, g, -0.4, WALL, a0), wv(i + x1, j + y1, g, -0.4, WALL, a1));
+          const [u0, u1, mt] = wallU(sd, a0, a1, runEnd); wq = mt;
+          quad(wv(i + x0, j + y0, g, hs[c0] - g, WALL, u0), wv(i + x1, j + y1, g, hs[c1] - g, WALL, u1), wv(i + x0, j + y0, g, -0.4, WALL, u0), wv(i + x1, j + y1, g, -0.4, WALL, u1));
         } else if (ni > i || nj > j) {  // a step between two roof levels, once per pair
           const nh = top[nj * w + ni]; if (Math.abs(nh[n0] - hs[c0]) < 0.05 && Math.abs(nh[n1] - hs[c1]) < 0.05) return;
-          quad(wv(i + x0, j + y0, g, hs[c0] - g, WALL, a0), wv(i + x1, j + y1, g, hs[c1] - g, WALL, a1), wv(i + x0, j + y0, g, nh[n0] - g, WALL, a0), wv(i + x1, j + y1, g, nh[n1] - g, WALL, a1));
+          const [u0, u1, mt] = wallU(sd, a0, a1, false); wq = mt;
+          quad(wv(i + x0, j + y0, g, hs[c0] - g, WALL, u0), wv(i + x1, j + y1, g, hs[c1] - g, WALL, u1), wv(i + x0, j + y0, g, nh[n0] - g, WALL, u0), wv(i + x1, j + y1, g, nh[n1] - g, WALL, u1));
         }
+        if (look && idx.length > i0) { const t_ = idx.splice(i0); (wallIdx[wq] = wallIdx[wq] || []).push(...t_); }
         for (let q = v0; q < pos.length / 3; q++) fixed[q] = 1;
       });
     }
     const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos), 3));
+    // roof triangles first, then the walls grouped by texture (untextured buildings keep one plain group)
+    const groups = [[0, roofCount, 0]]; wallIdx.forEach((list, m) => { if (list) { groups.push([idx.length, list.length, m + 1]); idx.push(...list); } });
     geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(col), 3)); geo.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(uvs), 2)); geo.setIndex(idx);
     const mat = o => new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, ...o });
     let mats = mat();
-    if (look) { geo.addGroup(0, roofCount, 0); geo.addGroup(roofCount, idx.length - roofCount, 1); mats = [mat({ map: seams }), mat({ map: wt.t })]; }
+    if (look) { for (const [st_, n, m] of groups) geo.addGroup(st_, n, m); mats = [mat({ map: seams }), ...wallMats.map(k => mat({ map: wtex(k).t }))]; }
     const mesh = new THREE.Mesh(geo, mats);
     mesh.userData = { base: Float32Array.from(base), rgb: Float32Array.from(col), fixed: Uint8Array.from(fixed) }; mesh.name = b.name; bldGroup.add(mesh);
   }
