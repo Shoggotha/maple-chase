@@ -29,7 +29,8 @@ async function main() {
     fetchProgress("lidar.jpg", 0.58, onProg), fetchProgress("layers.json", 0.2, onProg), fetchProgress("tiles.json", 0.02, onProg), fetchProgress("buildings.json", 0.02, onProg)]);
   const map = JSON.parse(await mapBlob.text()), extra = JSON.parse(await layBlob.text()), TL = JSON.parse(await tilesBlob.text()), buildings = JSON.parse(await bldBlob.text());
   const img = await createImageBitmap(imgBlob);
-  const houseGlb = fetch("house.glb", { cache: "no-cache" }).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null);
+  const glb = f => fetch(f, { cache: "no-cache" }).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null);
+  const houseGlb = glb("house.glb"), yardGlb = glb("yard.glb");
   // ground picture: the lidar shading, the 2024 leaf-off photo (30 cm) or the NAIP fall leaf-on photo (60 cm), all cut to the same 35 cm tiles
   const GROUND = { lidar: ["lidar.jpg", "t"], w: ["photo_w.jpg", "w"], s: ["photo_s.jpg", "s"] }, whole = { lidar: img };
   let ground = "lidar"; try { const g = localStorage.getItem("mc-ground"); if (g in GROUND) ground = g; } catch (e) {}
@@ -208,6 +209,12 @@ async function main() {
     // Colour runs from pale green (low) to dark green (3 m).
     const H0 = new Float32Array(w * h), D = new Float32Array(w * h), S = new Float32Array(w * h);
     for (let k = 0; k < w * h; k++) H0[k] = cp.d[k * 4 + 2] * 0.02;
+    { const hb = buildings.find(b => b.name === "House");  // the lidar reads the patio furniture as growth; the yard model stands there instead
+      if (hb) { const t = hb.angle * Math.PI / 180, ct = Math.cos(t), sn = Math.sin(t);
+        for (const [u, v, r] of [[-5.5, 5, 7], [14, 21.6, 3.4]]) { const x = hb.ox + u * ct + v * sn, n = Hm - (hb.oy + u * sn - v * ct);
+          for (let j = Math.max(0, Math.floor((n - r) / B)); j <= Math.min(h - 1, Math.ceil((n + r) / B)); j++)
+            for (let i = Math.max(0, Math.floor((x - r) / B)); i <= Math.min(w - 1, Math.ceil((x + r) / B)); i++)
+              if (Math.hypot((i + .5) * B - x, (j + .5) * B - n) < r) H0[j * w + i] = 0; } } }
     const nb = (i, j, f) => { for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) { const a = i + di, c = j + dj; if (a >= 0 && c >= 0 && a < w && c < h) f(c * w + a, di, dj); } };
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { let mx = 0; nb(i, j, (k, di, dj) => { const wt = di && dj ? 0.45 : di || dj ? 0.65 : 1; mx = Math.max(mx, H0[k] * wt); }); D[j * w + i] = mx; }
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { let sum = 0, n = 0; nb(i, j, k => { sum += D[k]; n++; }); S[j * w + i] = D[j * w + i] ? Math.max(D[j * w + i] * 0.6, sum / n) : 0; }
@@ -370,6 +377,24 @@ async function main() {
   }
   // ---- the house, modelled in Blender from the family's photos (build_house.py); it replaces the lidar house when it loads ----
   // house.glb is in the house's own frame: x along the main walls, y up, z across; turned and placed on the lidar footprint.
+  // yard textures, 2 m to a repeat: bluestone flags with dark joints, dry-stacked courses, corrugated tin
+  const yardTex = (() => { const mk = (w, h, draw) => { const c = document.createElement("canvas"); c.width = w; c.height = h; draw(c.getContext("2d"), w, h);
+      const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(0.5, 0.5); t.anisotropy = aniso; return t; };
+    let sd = 11; const rnd = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
+    const flag = mk(160, 160, (g, w, h) => { g.fillStyle = "#6a6e70"; g.fillRect(0, 0, w, h);
+      const pts = []; for (let k = 0; k < 22; k++) pts.push([rnd() * w, rnd() * h]);
+      const id = g.getImageData(0, 0, w, h), d = id.data, tone = pts.map(() => 0.86 + rnd() * 0.26);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let b1 = 1e9, b2 = 1e9, bi = 0;
+        for (let k = 0; k < pts.length; k++) for (const ox of [-w, 0, w]) for (const oy of [-h, 0, h]) {
+          const dd = (x - pts[k][0] - ox) ** 2 + (y - pts[k][1] - oy) ** 2; if (dd < b1) { b2 = b1; b1 = dd; bi = k; } else if (dd < b2) b2 = dd; }
+        const j = (y * w + x) * 4, edge = Math.sqrt(b2) - Math.sqrt(b1) < 2.2, t = tone[bi] * (0.97 + rnd() * 0.06);
+        d[j] = edge ? 120 : 255 * t; d[j + 1] = edge ? 122 : 255 * t; d[j + 2] = edge ? 120 : 255 * t; d[j + 3] = 255; }
+      g.putImageData(id, 0, 0); });
+    const wall = mk(256, 256, (g, w, h) => { g.fillStyle = "#555"; g.fillRect(0, 0, w, h);
+      for (let y = 0; y < h;) { const ch = 9 + rnd() * 14; for (let x = -rnd() * 40; x < w;) { const cw = 24 + rnd() * 50, v = 175 + rnd() * 80;
+          g.fillStyle = `rgb(${v},${v * (0.95 + rnd() * 0.06)},${v * (0.86 + rnd() * 0.1)})`; g.fillRect(x + 1.5, y + 1.5, cw - 3, ch - 3); x += cw; } y += ch; } });
+    const tin = mk(64, 64, (g, w, h) => { for (let x = 0; x < w; x++) { const v = 205 + 50 * Math.sin(x / w * Math.PI * 8); g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(x, 0, 1, h); } });
+    return { flag, wall, tin }; })();
   function parseGLB(ab) {
     const dv = new DataView(ab), jl = dv.getUint32(12, true), js = JSON.parse(new TextDecoder().decode(new Uint8Array(ab, 20, jl))), bin = 20 + jl + 8;
     const acc = i => { const a = js.accessors[i], bv = js.bufferViews[a.bufferView], n = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 }[a.type];
@@ -380,18 +405,19 @@ async function main() {
         g.fillStyle = gr; g.fillRect(0, y, 64, 16); g.fillStyle = "#a8a8a8"; g.fillRect(0, y + 14, 64, 2); }
       const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = aniso; return t; })();
     const seamM = seams.clone(); seamM.repeat.set(1 / 0.45, 1); seamM.needsUpdate = true;
+    const MAPS = { Siding: lap, Roof: seamM, Flagstone: yardTex.flag, Fieldstone: yardTex.wall, Cap: yardTex.flag, Tin: yardTex.tin };
     const grp = new THREE.Group();
     for (const me of js.meshes) for (const pr of me.primitives) {
+      const zg = +(me.name || "").split("@")[1] || 0;  // yard parts carry their own ground height in the mesh name
       const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(acc(pr.attributes.POSITION), 3));
       if (pr.attributes.NORMAL !== undefined) geo.setAttribute("normal", new THREE.BufferAttribute(acc(pr.attributes.NORMAL), 3));
       if (pr.attributes.TEXCOORD_0 !== undefined) geo.setAttribute("uv", new THREE.BufferAttribute(acc(pr.attributes.TEXCOORD_0), 2));
       if (pr.indices !== undefined) geo.setIndex(new THREE.BufferAttribute(acc(pr.indices), 1));
       const md = js.materials[pr.material] || {}, cf = (md.pbrMetallicRoughness || {}).baseColorFactor || [0.8, 0.8, 0.8, 1];
       const col_ = new THREE.Color(cf[0], cf[1], cf[2]), mat = new THREE.MeshLambertMaterial({ color: col_, emissive: col_.clone().multiplyScalar(0.3), side: THREE.DoubleSide });
-      if (md.name === "Siding") mat.map = lap;
-      if (md.name === "Roof") mat.map = seamM;
+      if (MAPS[md.name]) mat.map = MAPS[md.name];
       if (md.name === "Screen") { mat.transparent = true; mat.opacity = 0.8; }
-      grp.add(new THREE.Mesh(geo, mat));
+      const mesh = new THREE.Mesh(geo, mat); mesh.userData.zg = zg; grp.add(mesh);
     }
     return grp;
   }
@@ -399,9 +425,14 @@ async function main() {
     if (ab && hb) { const grp = parseGLB(ab); grp.name = "House model"; grp.rotation.y = hb.angle * Math.PI / 180;
       grp.userData = { glb: true, gz: 27.5, ox: hb.ox, oy: hb.oy }; bldGroup.remove(bldGroup.getObjectByName("House")); bldGroup.add(grp); } }
   catch (err) { console.warn("house model not loaded", err); }
+  try { const ab = await yardGlb, hb = buildings.find(b => b.name === "House");  // back yard (build_yard.py), in the house's frame
+    if (ab && hb) { const grp = parseGLB(ab); grp.name = "Yard model"; grp.rotation.y = hb.angle * Math.PI / 180;
+      grp.userData = { glb: true, gz: 27.5, ox: hb.ox, oy: hb.oy }; bldGroup.add(grp); } }
+  catch (err) { console.warn("yard model not loaded", err); }
   function bldHeights() { const e = state.exag;
     for (const m of bldGroup.children) {
-      if (m.userData.glb) { const d = m.userData, p = P(d.ox, Hm - d.oy, d.gz * e); m.position.set(p[0], p[1], p[2]); continue; }
+      if (m.userData.glb) { const d = m.userData, p = P(d.ox, Hm - d.oy, d.gz * e); m.position.set(p[0], p[1], p[2]);
+        for (const c of m.children) c.position.y = (c.userData.zg ? c.userData.zg - d.gz : 0) * (e - 1); continue; }
       const g = m.geometry, p = g.attributes.position.array, { base: bs, rgb, fixed } = m.userData;
       for (let q = 0; q < bs.length / 2; q++) p[q * 3 + 1] = bs[q * 2] * e + bs[q * 2 + 1];
       g.attributes.position.needsUpdate = true; g.computeVertexNormals(); g.computeBoundingSphere();
@@ -516,9 +547,7 @@ async function main() {
     return [b.ox + (b.w / 2 * c + b.h / 2 * sn) * b.cell, b.oy + (b.w / 2 * sn - b.h / 2 * c) * b.cell]; };
   PLACES.push(
     { name: "Old foundation", x: 698, y: 1108, dist: 30, up: 15, ring: 9 },
-    { name: "Rock face", x: 207.3, y: 1419.3, dist: 35, up: 14 },
-    { name: "Old highway crossing", x: 729.5, y: 1167.3, dist: 110, up: 60 },
-    ...buildings.map(b => { const [x, y] = bc(b); return { name: b.name, x, y, dist: 45, up: 18 }; }));
+    ...buildings.filter(b => b.pin).map(b => { const [x, y] = bc(b); return { name: b.name, x, y, dist: 45, up: 18 }; }));
   function goPlace(pl) {
     const t = w3(pl.x, pl.y, pl.name.includes("foundation") ? 0.5 : 2), d = camera.position.clone().sub(t); d.y = 0;
     if (d.length() < 1) d.set(1, 0, 1); d.setLength(pl.dist); const to = t.clone().add(d); to.y = t.y + pl.up; fly(to, t, 1000);
@@ -609,10 +638,15 @@ async function main() {
   function resize() { const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); pinLayout(); }
   addEventListener("resize", resize); resize();
   camera.position.copy(w3(W / 2 - 700, -900, 1500)); aim(w3(W / 2, Hm / 2));
-  let lastLOD = 0, lastT = 0;
+  // draw only while something moves or changes (taps, layer switches); a slow 2.5 per second redraw picks up tiles as they arrive.
+  // A still view then costs the phone almost nothing.
+  let lastLOD = 0, lastT = 0, lastDraw = 0, dirty = true; const redraw = () => { dirty = true; };
+  for (const ev of ["click", "input", "change", "pointerdown"]) document.addEventListener(ev, redraw, true);
+  addEventListener("resize", redraw);
   renderer.setAnimationLoop(now => { const dt = Math.min(0.1, (now - (lastT || now)) / 1000); lastT = now;
-    if (anim) { anim(now); busy(); } keyMove(dt); coast(dt); applyLook(); if (lowNow && now > busyUntil) lowRes(false);
-    if (now - lastLOD > 250) { lastLOD = now; updateLOD(); } renderer.render(scene, camera); });
+    if (anim) { anim(now); busy(); } keyMove(dt); coast(dt); applyLook(); if (lowNow && now > busyUntil) { lowRes(false); dirty = true; }
+    if (now - lastLOD > 250) { lastLOD = now; updateLOD(); }
+    if (dirty || now < busyUntil || now - lastDraw > 400) { renderer.render(scene, camera); lastDraw = now; dirty = false; } });
   $("load").remove(); setTimeout(() => $("hint").style.opacity = 0, 7000);
 }
 main().catch(err => { $("lt").textContent = "The model did not load: " + err.message; console.error(err); });
