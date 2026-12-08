@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Maple Chase lidar</title>
+<style>
+/* VOICE quiet field instrument, the lidar is the subject
+   IDEA a surveyor's relief model on a dark table
+   PICTURE the full-screen terrain itself
+   COLOUR near-black ground, grey lidar, the map's own trail colours
+   TYPE Figtree; LAYOUT canvas full screen, a small title chip and one bottom sheet */
+:root{color-scheme:dark;--bg:#101314;--panel:rgba(16,19,20,.86);--ink:#eef0ee;--mute:#a7adaa;--line:rgba(255,255,255,.14);--acc:#ffb400}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15px/1.4 Figtree,system-ui,sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none}
+#c{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:block}
+.chip{position:fixed;left:max(12px,env(safe-area-inset-left));top:max(12px,env(safe-area-inset-top));background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px 12px;backdrop-filter:blur(6px)}
+.chip b{font-size:16px;display:block}.chip span{color:var(--mute);font-size:13px}
+#load{position:fixed;inset:0;display:grid;place-items:center;background:var(--bg);z-index:5;text-align:center;padding:24px}
+#bar{width:220px;height:6px;border-radius:3px;background:var(--line);margin:14px auto 0;overflow:hidden}#bar i{display:block;height:100%;width:0;background:var(--acc)}
+.sheet{position:fixed;left:0;right:0;bottom:0;background:var(--panel);border-top:1px solid var(--line);padding:10px max(12px,env(safe-area-inset-left)) max(12px,env(safe-area-inset-bottom));backdrop-filter:blur(8px)}
+.row{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;padding:4px 0}.row::-webkit-scrollbar{display:none}
+button{flex:none;min-height:44px;padding:0 14px;border-radius:22px;border:1px solid var(--line);background:transparent;color:var(--ink);font:inherit;font-size:14px;display:inline-flex;align-items:center;gap:8px}
+button[aria-pressed=true]{background:#eef0ee;color:#111;border-color:#eef0ee}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.sw{width:14px;height:4px;border-radius:2px;display:inline-block}
+input[type=range]{flex:none;width:110px;accent-color:var(--acc);min-height:44px}
+.lab{color:var(--mute);font-size:13px;padding:2px 2px 0;flex:none}
+#legend{position:fixed;right:max(12px,env(safe-area-inset-right));top:max(12px,env(safe-area-inset-top));background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px 12px;font-size:13px;display:grid;gap:3px}
+#legend div{display:flex;align-items:center;gap:8px;white-space:nowrap}
+#legend.hide{display:none}
+#legend .lh{min-height:28px;padding:0;border:0;border-radius:0;font-size:13px;font-weight:700;justify-content:space-between;width:100%}
+#legend.min div{display:none}
+.bar{display:flex;justify-content:flex-end;margin:-4px 0 0}.fold{min-height:36px;font-size:13px;color:var(--mute)}
+.sheet.min .row{display:none}.sheet.min{left:auto;border-left:1px solid var(--line);border-top-left-radius:14px;padding-top:6px}
+#hint{position:fixed;left:50%;transform:translateX(-50%);bottom:150px;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:8px 14px;font-size:13px;color:var(--mute);transition:opacity .6s;pointer-events:none;white-space:nowrap}
+@media(max-width:600px){#legend{top:calc(max(12px,env(safe-area-inset-top)) + 62px);left:max(12px,env(safe-area-inset-left));right:auto;grid-template-columns:auto auto;column-gap:14px;font-size:12px;padding:6px 10px}
+#hint{white-space:normal;width:calc(100% - 24px);text-align:center;bottom:170px}}
+@media(prefers-reduced-motion:reduce){#hint{transition:none}}
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;700&display=swap">
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="chip"><b>Maple Chase lidar</b><span id="res">2023 bare earth, 35 cm survey</span></div>
+<div id="legend"></div>
+<div id="hint">Drag to look around · two fingers to slide the land, pinch to move in · double-tap to fly there</div>
+<div class="sheet">
+  <div class="bar"><button id="fold" class="fold" aria-expanded="true">Hide controls ▾</button></div>
+  <div class="row" id="views"></div>
+  <div class="row" id="places"></div>
+  <div class="row" id="layers"></div>
+  <div class="row" id="veg"></div>
+  <div class="row" id="exag"></div>
+</div>
+<div id="load"><div><b>Loading the lidar model</b><div id="bar"><i></i></div><div class="lab" id="lt">Starting</div></div></div>
+<script src="vendor/three.min.js"></script>
+<script src="viewer.js"></script>
+</body>
+</html>

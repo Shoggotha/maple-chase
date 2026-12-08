@@ -1,0 +1,470 @@
+// Maple Chase lidar viewer. Ground: a coarse 2 m model of the whole property, swapped tile by tile
+// for the full 35 cm lidar (heights and shading) near the camera. Canopy and low growth float above it.
+{
+const $ = id => document.getElementById(id);
+const TEX_W = 2240, TEX_H = 4096, CELL = 0.35;
+const PLACES = [];
+const state = { exag: 1, canopyOp: 0.75, lowOp: 0.85,
+  layers: { trails: true, possible: true, walls: false, streams: false, property: true, mask: true, contours: false, trees: false, grass: false, canopy: false, low: false, buildings: true, pins: true } };
+try { const s = JSON.parse(localStorage.getItem("mc-layers") || "{}"); for (const k in state.layers) if (k in s) state.layers[k] = s[k]; } catch (e) {}
+
+async function fetchProgress(url, weight, done) {
+  const r = await fetch(url, { cache: "no-cache" }); if (!r.ok) throw new Error(url + " " + r.status);
+  const total = +r.headers.get("content-length") || 0, rd = r.body.getReader(), parts = []; let got = 0;
+  for (;;) { const { value, done: d } = await rd.read(); if (d) break; parts.push(value); got += value.length; done(url, total ? got / total : 0.5, weight); }
+  return new Blob(parts);
+}
+const prog = {}; function onProg(u, f, w) { prog[u] = f * w; const s = Object.values(prog).reduce((a, b) => a + b, 0); $("bar").firstChild.style.width = Math.round(s * 100) + "%"; $("lt").textContent = Math.round(s * 100) + "% received"; }
+// lossless PNG: red and green hold a 16-bit value (heights in cm), blue a byte
+async function pixels(blob) {
+  const bm = await createImageBitmap(blob, { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+  const c = document.createElement("canvas"); c.width = bm.width; c.height = bm.height;
+  const x = c.getContext("2d", { willReadFrequently: true }); x.drawImage(bm, 0, 0);
+  return { w: bm.width, h: bm.height, d: x.getImageData(0, 0, bm.width, bm.height).data };
+}
+const get = async u => (await fetch(u)).blob();
+
+async function main() {
+  const [mapBlob, hBlob, imgBlob, layBlob, tilesBlob, bldBlob] = await Promise.all([fetchProgress("map.json", 0.04, onProg), fetchProgress("height_2m.png", 0.16, onProg),
+    fetchProgress("lidar.jpg", 0.58, onProg), fetchProgress("layers.json", 0.2, onProg), fetchProgress("tiles.json", 0.02, onProg), fetchProgress("buildings.json", 0.02, onProg)]);
+  const map = JSON.parse(await mapBlob.text()), extra = JSON.parse(await layBlob.text()), TL = JSON.parse(await tilesBlob.text()), buildings = JSON.parse(await bldBlob.text());
+  const img = await createImageBitmap(imgBlob);
+  const W = map.width_m, Hm = map.height_m, [nx, ny] = map.grid, st = map.step_m, TM = TL.tile_m, TP = TL.tile_px;
+  const hp = await pixels(hBlob), H16 = new Uint16Array(nx * ny);
+  for (let k = 0; k < nx * ny; k++) H16[k] = hp.d[k * 4] * 256 + hp.d[k * 4 + 1];
+  // bare-earth height in metres at (x east, n south of the north edge), bilinear on the 2 m grid
+  function gAt(x, n) {
+    const fi = Math.min(nx - 1.001, Math.max(0, x / st)), fj = Math.min(ny - 1.001, Math.max(0, n / st)), i = fi | 0, j = fj | 0, a = fi - i, b = fj - j, k = j * nx + i;
+    return ((H16[k] * (1 - a) + H16[k + 1] * a) * (1 - b) + (H16[k + nx] * (1 - a) + H16[k + nx + 1] * a) * b) / 100;
+  }
+
+  const renderer = new THREE.WebGLRenderer({ canvas: $("c"), antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.outputEncoding = THREE.sRGBEncoding;
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x101314);
+  const camera = new THREE.PerspectiveCamera(45, 1, 0.5, 20000);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x404040, 0.75));
+  const sun = new THREE.DirectionalLight(0xffffff, 0.5); sun.position.set(-1, 1.2, -1); scene.add(sun);
+  const aniso = renderer.capabilities.getMaxAnisotropy();
+  const P = (x, n, z) => [x - W / 2, z, n - Hm / 2];  // map metres to scene: x east, y up, z south
+
+  // ---- map drawing, shared by the whole-property texture and each 35 cm tile ----
+  const col = name => map.colours[name] || (/driveway/i.test(name) ? "#3c3c3c" : "#e6007e");
+  const L = map.lines, isPossible = t => t.name === "possible trail";
+  const OVER = { trees: "treecover.png", grass: "grassshrub.png" }, overImg = {};
+  async function need(k) { if (!overImg[k]) overImg[k] = await createImageBitmap(await get(OVER[k])); }
+  function paint(g, w, h, ox, on, sx, sy, base, k) {
+    const X = x => (x - ox) * sx, Y = y => (Hm - y - on) * sy;
+    g.setLineDash([]); g.drawImage(base, 0, 0, w, h);
+    const lay = state.layers;
+    if (lay.contours) for (const idx of [false, true]) {  // 5 ft lines, then 20 ft index lines, in the print map's brown
+      g.strokeStyle = idx ? "rgba(110,70,35,.75)" : "rgba(110,70,35,.42)"; g.lineWidth = (idx ? 1.7 : 1) * k; g.lineJoin = "round"; g.beginPath();
+      for (const c of extra.contours) if (c.i === idx) { const p = c.p; g.moveTo(X(p[0]), Y(p[1])); for (let q = 2; q < p.length; q += 2) g.lineTo(X(p[q]), Y(p[q + 1])); }
+      g.stroke();
+    }
+    for (const o of ["grass", "trees"]) if (lay[o] && overImg[o]) { const im = overImg[o], fx = im.width / W, fy = im.height / Hm;
+      g.drawImage(im, ox * fx, on * fy, w / sx * fx, h / sy * fy, 0, 0, w, h); }
+    if (lay.mask) {  // tint outside the property, the print map's brown a little stronger to read on grey
+      g.beginPath(); g.rect(0, 0, w, h);
+      for (const poly of extra.property) for (const ring of poly) ring.forEach(([x, y], q) => q ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y)));
+      g.fillStyle = "rgba(70,55,40,.32)"; g.fill("evenodd");
+    }
+    const stroke = (list, style, width, dash, casing) => {
+      for (const pass of casing ? [0, 1] : [1]) {
+        g.lineWidth = (pass ? width : width + 2) * k; g.setLineDash((dash || []).map(d => d * k)); g.lineJoin = g.lineCap = "round";
+        for (const it of list) {
+          g.strokeStyle = pass ? (typeof style === "function" ? style(it.name) : style) : "rgba(20,20,20,.85)";
+          g.beginPath(); it.pts.forEach(([x, y], q) => q ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y))); g.stroke();
+        }
+      }
+    };
+    for (const pl of PLACES) if (pl.ring) {  // a dashed amber ring round a foundation, so it can be found on the ground
+      const sc = Math.max(1, 0.35 * sx); g.setLineDash([5 * sc, 4 * sc]); g.lineWidth = Math.max(1.5, 0.35 * sx); g.strokeStyle = "rgba(255,180,0,.95)";
+      g.beginPath(); g.arc(X(pl.x), Y(pl.y), pl.ring * sx, 0, 2 * Math.PI); g.stroke(); g.setLineDash([]); }
+    if (lay.streams) stroke(L.streams, "#2e7bf0", 2.5);
+    if (lay.walls) stroke(L.stone_walls, "#5a5a5a", 2.2, [6, 4]);
+    if (lay.property) stroke(L.property_line, "#ff8c1a", 3, [14, 8]);
+    if (lay.possible) stroke(L.trails.filter(isPossible), col("possible trail"), 2, null, true);
+    if (lay.trails) stroke(L.trails.filter(t => !isPossible(t)), col, 3, null, true);
+  }
+
+  // ---- coarse ground, one mesh per tile, sharing one whole-property texture ----
+  const cv = document.createElement("canvas"); cv.width = TEX_W; cv.height = TEX_H; const cg = cv.getContext("2d");
+  const ctex = new THREE.CanvasTexture(cv); ctex.anisotropy = aniso; ctex.encoding = THREE.sRGBEncoding;
+  const cmat = new THREE.MeshLambertMaterial({ map: ctex });
+  const groundGroup = new THREE.Group(); scene.add(groundGroup);
+  const tiles = TL.tiles.map(t => {
+    const x0 = t.c * TM, n0 = t.r * TM, i0 = Math.floor(x0 / st), i1 = Math.min(nx - 1, Math.ceil(Math.min(W, x0 + TM) / st));
+    const j0 = Math.floor(n0 / st), j1 = Math.min(ny - 1, Math.ceil(Math.min(Hm, n0 + TM) / st)), w = i1 - i0 + 1, h = j1 - j0 + 1;
+    const pos = new Float32Array(w * h * 3), uv = new Float32Array(w * h * 2), ids = new Uint32Array(w * h), idx = [];
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const q = j * w + i, x = (i0 + i) * st, n = (j0 + j) * st, p = P(x, n, 0);
+      pos[q * 3] = p[0]; pos[q * 3 + 2] = p[2]; uv[q * 2] = x / W; uv[q * 2 + 1] = 1 - n / Hm; ids[q] = (j0 + j) * nx + i0 + i; }
+    for (let j = 0; j < h - 1; j++) for (let i = 0; i < w - 1; i++) { const a = j * w + i, b = a + 1, c = a + w, d = c + 1; idx.push(a, c, b, b, c, d); }
+    const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(pos, 3)); geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2)); geo.setIndex(idx);
+    const mesh = new THREE.Mesh(geo, cmat); groundGroup.add(mesh);
+    return { ...t, x0, n0, coarse: mesh, ids, fine: null, loading: false };
+  });
+  function coarseHeights() { for (const t of tiles) { const p = t.coarse.geometry.attributes.position; for (let q = 0; q < t.ids.length; q++) p.array[q * 3 + 1] = H16[t.ids[q]] / 100 * state.exag;
+    p.needsUpdate = true; t.coarse.geometry.computeVertexNormals(); t.coarse.geometry.computeBoundingSphere(); } }
+
+  // ---- 35 cm tiles near the camera ----
+  const sharedIndex = {};
+  function gridIndex(w, h) { const key = w + "x" + h; if (sharedIndex[key]) return sharedIndex[key];
+    const idx = new Uint32Array((w - 1) * (h - 1) * 6); let m = 0;
+    for (let j = 0; j < h - 1; j++) for (let i = 0; i < w - 1; i++) { const a = j * w + i, b = a + 1, c = a + w, d = c + 1; idx[m++] = a; idx[m++] = c; idx[m++] = b; idx[m++] = b; idx[m++] = c; idx[m++] = d; }
+    return (sharedIndex[key] = new THREE.BufferAttribute(idx, 1)); }
+  async function loadFine(t) {
+    t.loading = true;
+    const [hb, tb] = await Promise.all([get(`tiles/h_${t.c}_${t.r}.png`), get(`tiles/t_${t.c}_${t.r}.jpg`)]);
+    const px = await pixels(hb), base = await createImageBitmap(tb), [w, h] = t.n;
+    const hz = new Float32Array(w * h); for (let q = 0; q < w * h; q++) hz[q] = (px.d[q * 4] * 256 + px.d[q * 4 + 1]) / 100;
+    // skirt: one extra ring of vertices hanging 2 m down hides cracks against the coarse tiles beside it
+    const border = []; for (let i = 0; i < w; i++) border.push(i); for (let j = 1; j < h; j++) border.push(j * w + w - 1);
+    for (let i = w - 2; i >= 0; i--) border.push((h - 1) * w + i); for (let j = h - 2; j > 0; j--) border.push(j * w);
+    const nv = w * h + border.length, pos = new Float32Array(nv * 3), uv = new Float32Array(nv * 2);
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const q = j * w + i, x = t.gx[0] + i * CELL, n = t.gy[0] + j * CELL, p = P(x, n, 0);
+      pos[q * 3] = p[0]; pos[q * 3 + 2] = p[2]; uv[q * 2] = (x - t.x0) / TM; uv[q * 2 + 1] = 1 - (n - t.n0) / TM; }
+    border.forEach((q, s) => { const v = w * h + s; pos.set(pos.subarray(q * 3, q * 3 + 3), v * 3); uv.set(uv.subarray(q * 2, q * 2 + 2), v * 2); });
+    const main = gridIndex(w, h).array, sk = [];
+    for (let s = 0; s < border.length; s++) { const a = border[s], b = border[(s + 1) % border.length], c = w * h + s, d = w * h + (s + 1) % border.length; sk.push(a, b, c, b, d, c); }
+    const idx = new Uint32Array(main.length + sk.length); idx.set(main); idx.set(sk, main.length);
+    const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(pos, 3)); geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2)); geo.setIndex(new THREE.BufferAttribute(idx, 1));
+    const c = document.createElement("canvas"); c.width = c.height = TP;
+    const tex = new THREE.CanvasTexture(c); tex.anisotropy = aniso; tex.encoding = THREE.sRGBEncoding;
+    const mat = new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide });
+    t.fine = { mesh: new THREE.Mesh(geo, mat), hz, border, w, h, c, tex, base };
+    fineHeights(t); paintTile(t);
+    groundGroup.add(t.fine.mesh); t.coarse.visible = false; t.loading = false;
+  }
+  function fineHeights(t) { const f = t.fine, p = f.mesh.geometry.attributes.position.array, e = state.exag;
+    for (let q = 0; q < f.w * f.h; q++) p[q * 3 + 1] = f.hz[q] * e;
+    f.border.forEach((q, s) => p[(f.w * f.h + s) * 3 + 1] = f.hz[q] * e - 2);
+    const geo = f.mesh.geometry; geo.attributes.position.needsUpdate = true;
+    // normals straight from the height grid (much quicker than walking every triangle)
+    let na = geo.attributes.normal; if (!na) { na = new THREE.BufferAttribute(new Float32Array(p.length), 3); geo.setAttribute("normal", na); }
+    const nn = na.array, w = f.w, h = f.h, hz = f.hz;
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const q = j * w + i;
+      const dx = (hz[j * w + Math.min(w - 1, i + 1)] - hz[j * w + Math.max(0, i - 1)]) * e, dz = (hz[Math.min(h - 1, j + 1) * w + i] - hz[Math.max(0, j - 1) * w + i]) * e;
+      const sx = (Math.min(w - 1, i + 1) - Math.max(0, i - 1)) * CELL, sz = (Math.min(h - 1, j + 1) - Math.max(0, j - 1)) * CELL;
+      let nx = -dx / sx, ny = 1, nz = -dz / sz; const L = Math.hypot(nx, ny, nz); nn[q * 3] = nx / L; nn[q * 3 + 1] = ny / L; nn[q * 3 + 2] = nz / L; }
+    f.border.forEach((q, s) => nn.set(nn.subarray(q * 3, q * 3 + 3), (w * h + s) * 3));
+    na.needsUpdate = true; geo.computeBoundingSphere(); }
+  function paintTile(t) { const f = t.fine, s = TP / TM; paint(f.c.getContext("2d"), TP, TP, t.x0, t.n0, s, s, f.base, 1.4); f.tex.needsUpdate = true; }
+  function dropFine(t) { const f = t.fine; groundGroup.remove(f.mesh); f.mesh.geometry.dispose(); f.mesh.material.dispose(); f.tex.dispose(); t.fine = null; t.coarse.visible = true; }
+  const NEAR = 230, FAR = 320, MAXFINE = 6;
+  function updateLOD() {
+    const cp = camera.position, d = t => { const cx = t.x0 + TM / 2 - W / 2, cz = t.n0 + TM / 2 - Hm / 2, dx = Math.max(0, Math.abs(cp.x - cx) - TM / 2), dz = Math.max(0, Math.abs(cp.z - cz) - TM / 2);
+      return Math.hypot(dx, dz, cp.y - gAt(t.x0 + TM / 2, t.n0 + TM / 2) * state.exag); };
+    const ranked = tiles.map(t => [d(t), t]).sort((a, b) => a[0] - b[0]);
+    ranked.forEach(([dist, t], i) => { if (t.fine && (dist > FAR || i >= MAXFINE + 2)) dropFine(t); });
+    const want = ranked.filter(([dist], i) => dist < NEAR && i < MAXFINE).map(r => r[1]);
+    const next = want.find(t => !t.fine && !t.loading); if (next) loadFine(next).catch(() => { next.loading = false; });
+    const fine = tiles.filter(t => t.fine).length;
+    $("res").textContent = fine ? `Full 35 cm detail on ${fine} tile${fine > 1 ? "s" : ""} near you` : "2023 lidar · zoom in for full 35 cm detail";
+  }
+
+  function repaint() {
+    paint(cg, TEX_W, TEX_H, 0, 0, TEX_W / W, TEX_H / Hm, img, 1); ctex.needsUpdate = true;
+    for (const t of tiles) if (t.fine) paintTile(t);
+    try { localStorage.setItem("mc-layers", JSON.stringify(state.layers)); } catch (e) {}
+  }
+
+  // ---- canopy and low growth: their own see-through surfaces above the ground (2023 first-return lidar, 1 m) ----
+  let veg = null, canopy = null, low = null;
+  async function loadVeg() {
+    if (veg) return;
+    const [cp, colBm] = await Promise.all([get("canopy_1m.png").then(pixels), get("canopy_colour_1m.jpg").then(b => createImageBitmap(b))]);
+    const cc = document.createElement("canvas"); cc.width = colBm.width; cc.height = colBm.height; const cx = cc.getContext("2d"); cx.drawImage(colBm, 0, 0);
+    const cd = cx.getImageData(0, 0, cc.width, cc.height).data, w = cp.w, h = cp.h, B = 3 * CELL;
+    const vid = new Int32Array(w * h).fill(-1), top = [], gnd = [], xs = [], ns = [], colr = []; let nv = 0;
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const k = j * w + i, v = cp.d[k * 4] * 256 + cp.d[k * 4 + 1]; if (!v) continue;
+      const x = (i + .5) * B, n = (j + .5) * B; vid[k] = nv++; xs.push(x); ns.push(n); top.push(v / 100); gnd.push(gAt(x, n));
+      colr.push(cd[k * 4] / 255, cd[k * 4 + 1] / 255, cd[k * 4 + 2] / 255); }
+    let nq = 0;
+    for (let pass = 0; pass < 2; pass++) {
+      if (pass) var idx = new Uint32Array(nq * 6); let m = 0;
+      for (let j = 0; j < h - 1; j++) for (let i = 0; i < w - 1; i++) { const a = vid[j * w + i], b = vid[j * w + i + 1], c = vid[(j + 1) * w + i], d = vid[(j + 1) * w + i + 1];
+        if (a < 0 || b < 0 || c < 0 || d < 0) continue; if (!pass) { nq++; continue; } idx[m++] = a; idx[m++] = c; idx[m++] = b; idx[m++] = b; idx[m++] = c; idx[m++] = d; }
+    }
+    const pos = new Float32Array(nv * 3); for (let q = 0; q < nv; q++) { pos[q * 3] = xs[q] - W / 2; pos[q * 3 + 2] = ns[q] - Hm / 2; }
+    const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    const cols = new Float32Array(colr); for (let q = 0; q < cols.length; q++) cols[q] = Math.pow(cols[q], 2.2);
+    geo.setAttribute("color", new THREE.BufferAttribute(cols, 3)); geo.setIndex(new THREE.BufferAttribute(idx, 1));
+    canopy = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, side: THREE.DoubleSide }));
+    canopy.userData = { top: Float32Array.from(top), gnd: Float32Array.from(gnd) };
+    // low growth: one small square per 1 m cell, at its own height above the ground
+    const lp = [], li = []; let m = 0;
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const k = j * w + i, lv = cp.d[k * 4 + 2]; if (!lv) continue;
+      const x = (i + .5) * B, n = (j + .5) * B, hh = lv * 0.02, s = B * 0.48;
+      for (const [dx, dn] of [[-s, -s], [s, -s], [-s, s], [s, s]]) lp.push(x + dx, n + dn, hh);
+      li.push(m, m + 2, m + 1, m + 1, m + 2, m + 3); m += 4; }
+    const lpos = new Float32Array(m * 3), lmeta = new Float32Array(m * 2);
+    for (let q = 0; q < m; q++) { lpos[q * 3] = lp[q * 3] - W / 2; lpos[q * 3 + 2] = lp[q * 3 + 1] - Hm / 2; lmeta[q * 2] = lp[q * 3 + 2]; lmeta[q * 2 + 1] = gAt(lp[q * 3], lp[q * 3 + 1]); }
+    const lgeo = new THREE.BufferGeometry(); lgeo.setAttribute("position", new THREE.BufferAttribute(lpos, 3)); lgeo.setIndex(new THREE.BufferAttribute(new Uint32Array(li), 1));
+    low = new THREE.Mesh(lgeo, new THREE.MeshLambertMaterial({ color: 0xb5dd6a, transparent: true, side: THREE.DoubleSide })); low.userData = { meta: lmeta };
+    scene.add(canopy, low); veg = true; vegHeights(); vegLook();
+  }
+  function vegHeights() {
+    if (!veg) return; const e = state.exag;
+    { const p = canopy.geometry.attributes.position.array, { top, gnd } = canopy.userData; for (let q = 0; q < top.length; q++) p[q * 3 + 1] = top[q] + gnd[q] * (e - 1);
+      canopy.geometry.attributes.position.needsUpdate = true; canopy.geometry.computeVertexNormals(); canopy.geometry.computeBoundingSphere(); }
+    { const p = low.geometry.attributes.position.array, mt = low.userData.meta; for (let q = 0; q < mt.length / 2; q++) p[q * 3 + 1] = mt[q * 2 + 1] * e + mt[q * 2];
+      low.geometry.attributes.position.needsUpdate = true; low.geometry.computeVertexNormals(); low.geometry.computeBoundingSphere(); }
+  }
+  function vegLook() {
+    if (!veg) return;
+    canopy.visible = state.layers.canopy; canopy.material.opacity = state.canopyOp; canopy.material.depthWrite = state.canopyOp > 0.97;
+    low.visible = state.layers.low; low.material.opacity = state.lowOp; low.material.depthWrite = state.lowOp > 0.97;
+  }
+
+  // ---- buildings (house, cabin, barn, long building): roofs from the 2023 lidar surface at 35 cm, resampled on a 25 cm grid turned to line up with
+  // each building's walls. Roof colour is the median of the 2024 leaf-off photo over the roof. Each footprint cell is one roof square. A corner averages the cells around it that sit within 0.5 m of this cell,
+  // so roof planes stay smooth and a step between roof levels stays a step. Walls drop from the roof edge to the bare earth.
+  // Wall colour is not in the data, so walls are a plain light grey.
+  const bldGroup = new THREE.Group(); scene.add(bldGroup);
+  const BL = new THREE.Vector3(-0.6, 0.5, 0.5).normalize();  // the buildings' own light, from the south-west, so each face shows
+  for (const b of buildings) {
+    const { w, h, cell } = b, inM = (i, j) => i >= 0 && j >= 0 && i < w && j < h && b.mask[j * w + i] === "1", R = (i, j) => b.roof[j * w + i] / 100;
+    const pos = [], col = [], base = [], idx = [], first = new Int32Array(w * h).fill(-1);
+    const corner = (i, j, ci, cj) => { const hc = R(i, j); let s = 0, c = 0;
+      for (const [a, d] of [[ci - 1, cj - 1], [ci, cj - 1], [ci - 1, cj], [ci, cj]]) if (inM(a, d) && Math.abs(R(a, d) - hc) < 0.5) { s += R(a, d); c++; }
+      return s / c; };
+    const ct = Math.cos(b.angle * Math.PI / 180), sn = Math.sin(b.angle * Math.PI / 180);
+    const vert = (ci, cj, g, up, rgb) => { const x = b.ox + (ci * ct + cj * sn) * cell, y = b.oy + (ci * sn - cj * ct) * cell;
+      pos.push(x - W / 2, 0, Hm - y - Hm / 2); base.push(g, up); col.push(...rgb); return pos.length / 3 - 1; };
+    const ROOF = b.roof_rgb.map(v => Math.min(1, 2.2 * Math.pow(v / 255, 2.2)));  // the photo roof colour, lifted so the faces show
+    const quad = (v0, v1, v2, v3) => idx.push(v0, v2, v1, v1, v2, v3);
+    const CN = [[0, 0], [1, 0], [0, 1], [1, 1]], top = [], fixed = [];
+    // the four sides of a cell: [neighbour offset, my two corners on that side, the neighbour's matching corners]
+    const SIDES = [[0, -1, 0, 1, 2, 3], [1, 0, 1, 3, 0, 2], [0, 1, 3, 2, 1, 0], [-1, 0, 2, 0, 3, 1]];
+    // walls line up with the grid, so each side's outward direction is known: shade it once from the building light
+    const WALLS = [[-sn, ct], [ct, sn], [sn, -ct], [-ct, -sn]].map(([e, nn]) => { const k = 0.5 + 0.6 * Math.max(0, e * BL.x - nn * BL.z); return [0.5 * k, 0.49 * k, 0.46 * k]; });
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { if (!inM(i, j)) continue; const k = j * w + i, g = b.ground[k] / 100;
+      const rgb = ROOF, hs = CN.map(([a, d]) => corner(i, j, i + a, j + d));
+      first[k] = pos.length / 3; top[k] = hs; CN.forEach(([a, d], q) => vert(i + a, j + d, g, hs[q] - g, rgb)); quad(first[k], first[k] + 1, first[k] + 2, first[k] + 3);
+    }
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { if (!inM(i, j)) continue; const k = j * w + i, g = b.ground[k] / 100, hs = top[k];
+      SIDES.forEach(([ni, nj, c0, c1, n0, n1], sd) => { ni += i; nj += j;
+        const [x0, y0] = CN[c0], [x1, y1] = CN[c1], WALL = WALLS[sd], v0 = pos.length / 3;
+        if (!inM(ni, nj)) {  // outside wall down to the ground
+          quad(vert(i + x0, j + y0, g, hs[c0] - g, WALL), vert(i + x1, j + y1, g, hs[c1] - g, WALL), vert(i + x0, j + y0, g, -0.4, WALL), vert(i + x1, j + y1, g, -0.4, WALL));
+        } else if (ni > i || nj > j) {  // a step between two roof levels, once per pair
+          const nh = top[nj * w + ni]; if (Math.abs(nh[n0] - hs[c0]) < 0.05 && Math.abs(nh[n1] - hs[c1]) < 0.05) return;
+          quad(vert(i + x0, j + y0, g, hs[c0] - g, WALL), vert(i + x1, j + y1, g, hs[c1] - g, WALL), vert(i + x0, j + y0, g, nh[n0] - g, WALL), vert(i + x1, j + y1, g, nh[n1] - g, WALL));
+        }
+        for (let q = v0; q < pos.length / 3; q++) fixed[q] = 1;
+      });
+    }
+    const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos), 3));
+    geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(col), 3)); geo.setIndex(idx);
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+    mesh.userData = { base: Float32Array.from(base), rgb: Float32Array.from(col), fixed: Uint8Array.from(fixed) }; mesh.name = b.name; bldGroup.add(mesh);
+  }
+  function bldHeights() { const e = state.exag;
+    for (const m of bldGroup.children) { const g = m.geometry, p = g.attributes.position.array, { base: bs, rgb, fixed } = m.userData;
+      for (let q = 0; q < bs.length / 2; q++) p[q * 3 + 1] = bs[q * 2] * e + bs[q * 2 + 1];
+      g.attributes.position.needsUpdate = true; g.computeVertexNormals(); g.computeBoundingSphere();
+      const nrm = g.attributes.normal.array, c = g.attributes.color.array;
+      for (let q = 0; q < nrm.length / 3; q++) { if (fixed[q]) continue;  // walls keep the shade set when they were built
+        const f = nrm[q * 3 + 1] < 0 ? -1 : 1, k = 0.3 + 0.85 * Math.max(0, f * (nrm[q * 3] * BL.x + nrm[q * 3 + 1] * BL.y + nrm[q * 3 + 2] * BL.z));
+        c[q * 3] = rgb[q * 3] * k; c[q * 3 + 1] = rgb[q * 3 + 1] * k; c[q * 3 + 2] = rgb[q * 3 + 2] * k; }
+      g.attributes.color.needsUpdate = true; } }
+  bldGroup.visible = state.layers.buildings;
+
+  function setExag(e) { state.exag = e; coarseHeights(); for (const t of tiles) if (t.fine) fineHeights(t); vegHeights(); bldHeights(); }
+  for (const k in OVER) if (state.layers[k]) { try { await need(k); } catch (e) { state.layers[k] = false; } }
+  repaint(); setExag(1);
+
+  // ---- look-around camera: dragging turns the camera's own view in place; it stays where it is ----
+  // one finger or left mouse: look around. Two fingers: slide across the land, pinch to move forward or back.
+  // mouse wheel: forward and back. Right mouse or shift-drag: slide. Keys: WASD or arrows, Q and E for down and up.
+  camera.rotation.order = "YXZ";
+  const look = { yaw: 0, pitch: -0.5 }, EYE = 1.7;
+  const w3 = (x, y, up = 0) => { const p = P(x, Hm - y, gAt(x, Hm - y) * state.exag + up); return new THREE.Vector3(p[0], p[1], p[2]); };
+  const groundY = v => gAt(v.x + W / 2, v.z + Hm / 2) * state.exag;
+  const aboveGround = () => Math.max(2, camera.position.y - groundY(camera.position));
+  function aim(target) { const d = target.clone().sub(camera.position); look.yaw = Math.atan2(-d.x, -d.z); look.pitch = Math.atan2(d.y, Math.hypot(d.x, d.z)); }
+  const lookAt = (from, to) => { const d = to.clone().sub(from); return { yaw: Math.atan2(-d.x, -d.z), pitch: Math.atan2(d.y, Math.hypot(d.x, d.z)) }; };
+  function applyLook() {
+    look.pitch = Math.max(-Math.PI / 2 + 0.01, Math.min(1.2, look.pitch));
+    const p = camera.position; p.x = Math.max(-W, Math.min(W, p.x)); p.z = Math.max(-Hm, Math.min(Hm, p.z));
+    p.y = Math.min(8000, Math.max(groundY(p) + EYE, p.y));
+    camera.rotation.set(look.pitch, look.yaw, 0);
+  }
+  const ray = new THREE.Raycaster(), m = new THREE.Vector2();
+  function hitAt(nx, ny) { camera.updateMatrixWorld(); m.set(nx, ny); ray.setFromCamera(m, camera);
+    return ray.intersectObjects([...groundGroup.children.filter(o => o.visible), ...(bldGroup.visible ? bldGroup.children : [])])[0]; }
+  // the spot on the land at the middle of the screen, or a point ahead when looking at the sky
+  function focus() { const h = hitAt(0, 0); if (h) return h.point.clone();
+    const f = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion); f.y = 0; f.setLength(300); const p = camera.position.clone().add(f); p.y = groundY(p); return p; }
+  let anim = null;
+  function fly(toPos, toTarget, ms = 1200) {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) ms = 0;
+    const p0 = camera.position.clone(), a0 = { ...look }, a1 = lookAt(toPos, toTarget), s = performance.now();
+    let dy = a1.yaw - a0.yaw; dy -= Math.round(dy / (2 * Math.PI)) * 2 * Math.PI;
+    anim = now => { const f = ms ? Math.min(1, (now - s) / ms) : 1, e = f < .5 ? 2 * f * f : 1 - (-2 * f + 2) ** 2 / 2;
+      camera.position.lerpVectors(p0, toPos, e); look.yaw = a0.yaw + dy * e; look.pitch = a0.pitch + (a1.pitch - a0.pitch) * e; if (f >= 1) anim = null; };
+  }
+  const home = buildings.filter(b => ["House", "Cabin", "Barn"].includes(b.name));
+  const homeC = home.length ? home.reduce((a, b) => [a[0] + b.ox / home.length, a[1] + b.oy / home.length], [0, 0]) : [W / 2, Hm / 2];
+  const VIEWS = [
+    { name: "Whole property", go: () => fly(w3(W / 2 - 700, -900, 1500), w3(W / 2, Hm / 2, 0)) },
+    { name: "House, cabin and barn", go: () => { const k = Math.min(2, Math.max(1, 0.9 / camera.aspect)); fly(w3(homeC[0] + 65 * k, homeC[1] - 120 * k, 65 * k), w3(homeC[0], homeC[1] - 12, 0)); } },
+    { name: "Top down", go: () => { const t = focus(); fly(new THREE.Vector3(t.x, t.y + 900, t.z + 0.5), t); } },
+    { name: "Low and close", go: () => { const t = focus(), d = camera.position.clone().sub(t); d.y = 0; d.setLength(45); fly(t.clone().add(d).add(new THREE.Vector3(0, 14, 0)), t); } },
+    { name: "Stand here", go: () => { const t = focus(), d = camera.position.clone().sub(t); d.y = 0; d.setLength(Math.min(25, d.length()));
+      const p = t.clone().add(d); p.y = groundY(p) + EYE; const to = t.clone(); to.y = groundY(t) + EYE; fly(p, to); } },
+  ];
+  $("views").innerHTML = VIEWS.map((v, i) => `<button data-v="${i}">${v.name}</button>`).join("");
+  $("views").addEventListener("click", e => { const b = e.target.closest("button"); if (b) VIEWS[+b.dataset.v].go(); });
+
+  const LAYERS = [["trails", "Trails", "#e6007e"], ["possible", "Possible trail", col("possible trail")], ["walls", "Stone walls", "#5a5a5a"], ["streams", "Streams", "#2e7bf0"], ["property", "Property line", "#ff8c1a"],
+    ["mask", "Outside shading", "rgba(70,55,40,.8)"], ["contours", "Contours 5 ft", "#6e4623"], ["trees", "Tree cover (flat, print map)", "linear-gradient(90deg,#145a32 50%,#78aa3c 50%)"], ["grass", "Grass and shrub 2022", "#c4d65a"]];
+  $("layers").innerHTML = LAYERS.map(([k, t, c]) => `<button data-k="${k}" aria-pressed="${state.layers[k]}"><i class="sw" style="background:${c}"></i>${t}</button>`).join("");
+  $("layers").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return; const k = b.dataset.k; state.layers[k] = !state.layers[k]; b.setAttribute("aria-pressed", state.layers[k]);
+    if (state.layers[k] && OVER[k]) { b.style.opacity = .6; try { await need(k); } catch (err) { state.layers[k] = false; b.setAttribute("aria-pressed", false); } b.style.opacity = ""; }
+    repaint(); legend(); });
+  $("veg").innerHTML = `<button data-pin="1" aria-pressed="${state.layers.pins}"><i class="sw" style="background:#ffb400"></i>Place names</button>
+    <button data-b="1" aria-pressed="${state.layers.buildings}"><i class="sw" style="background:#9a9a96"></i>Buildings</button>
+    <button data-g="canopy" aria-pressed="${state.layers.canopy}"><i class="sw" style="background:linear-gradient(90deg,#145a32 50%,#78aa3c 50%)"></i>Canopy surface</button>
+    <input type="range" id="op-canopy" min="0.1" max="1" step="0.05" value="${state.canopyOp}" aria-label="Canopy opacity">
+    <button data-g="low" aria-pressed="${state.layers.low}"><i class="sw" style="background:#b5dd6a"></i>Low growth 0.5–3 m</button>
+    <input type="range" id="op-low" min="0.1" max="1" step="0.05" value="${state.lowOp}" aria-label="Low growth opacity">`;
+  $("veg").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.pin) { state.layers.pins = !state.layers.pins; b.setAttribute("aria-pressed", state.layers.pins); pinGroup.visible = state.layers.pins;
+      try { localStorage.setItem("mc-layers", JSON.stringify(state.layers)); } catch (e) {} return; }
+    if (b.dataset.b) { state.layers.buildings = !state.layers.buildings; b.setAttribute("aria-pressed", state.layers.buildings); bldGroup.visible = state.layers.buildings;
+      try { localStorage.setItem("mc-layers", JSON.stringify(state.layers)); } catch (e) {} return; }
+    const k = b.dataset.g; state.layers[k] = !state.layers[k]; b.setAttribute("aria-pressed", state.layers[k]);
+    if (state.layers[k] && !veg) { b.style.opacity = .6; const old = b.lastChild.textContent; b.lastChild.textContent = "Loading…";
+      try { await loadVeg(); } catch (err) { state.layers[k] = false; b.setAttribute("aria-pressed", false); } b.lastChild.textContent = old; b.style.opacity = ""; }
+    vegLook(); try { localStorage.setItem("mc-layers", JSON.stringify(state.layers)); } catch (e) {} });
+  $("op-canopy").addEventListener("input", e => { state.canopyOp = +e.target.value; vegLook(); });
+  $("op-low").addEventListener("input", e => { state.lowOp = +e.target.value; vegLook(); });
+  if (state.layers.canopy || state.layers.low) loadVeg().catch(() => {});
+  $("exag").innerHTML = `<span class="lab" style="align-self:center">Height</span>` + [1, 1.5, 2, 3].map(e => `<button data-e="${e}" aria-pressed="${e === 1}">${e}×</button>`).join("");
+  $("exag").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; const old = state.exag, ne = +b.dataset.e;
+    for (const x of $("exag").querySelectorAll("[data-e]")) x.setAttribute("aria-pressed", x === b);
+    const up = camera.position.y - groundY(camera.position); setExag(ne); camera.position.y = groundY(camera.position) + up; pinLayout(); });
+
+  // the legend folds to a small "Trails" tab when tapped; the control sheet folds to one button
+  let fold = { legend: false, sheet: false }; try { fold = { ...fold, ...JSON.parse(localStorage.getItem("mc-fold") || "{}") }; } catch (e) {}
+  const saveFold = () => { try { localStorage.setItem("mc-fold", JSON.stringify(fold)); } catch (e) {} };
+  function legend() {
+    const names = [...new Set(L.trails.map(t => t.name))].filter(n => !/driveway|\+/i.test(n) && n !== "possible trail");
+    $("legend").classList.toggle("hide", !state.layers.trails); $("legend").classList.toggle("min", fold.legend);
+    $("legend").innerHTML = `<button class="lh" aria-expanded="${!fold.legend}">Trails <span aria-hidden="true">${fold.legend ? "▸" : "▾"}</span></button>` +
+      names.map(n => `<div><i class="sw" style="background:${col(n)}"></i></div>`).join("");
+    [...$("legend").querySelectorAll("div")].forEach((d, i) => d.append(names[i]));
+  }
+  $("legend").addEventListener("click", () => { fold.legend = !fold.legend; saveFold(); legend(); });
+  function sheet() { document.querySelector(".sheet").classList.toggle("min", fold.sheet); $("fold").textContent = fold.sheet ? "Show controls ▴" : "Hide controls ▾";
+    $("fold").setAttribute("aria-expanded", !fold.sheet); $("hint").style.bottom = fold.sheet ? "70px" : ""; }
+  $("fold").addEventListener("click", () => { fold.sheet = !fold.sheet; saveFold(); sheet(); });
+  legend(); sheet();
+
+  // ---- places: jump links, pins with names, and a ring painted round the foundation ----
+  const bc = b => { const t = b.angle * Math.PI / 180, c = Math.cos(t), sn = Math.sin(t);
+    return [b.ox + (b.w / 2 * c + b.h / 2 * sn) * b.cell, b.oy + (b.w / 2 * sn - b.h / 2 * c) * b.cell]; };
+  PLACES.push(
+    { name: "Old foundation", x: 698, y: 1108, dist: 30, up: 15, ring: 9 },
+    { name: "Rock face", x: 207.3, y: 1419.3, dist: 35, up: 14 },
+    { name: "Old highway crossing", x: 729.5, y: 1167.3, dist: 110, up: 60 },
+    ...buildings.map(b => { const [x, y] = bc(b); return { name: b.name, x, y, dist: 45, up: 18 }; }));
+  function goPlace(pl) {
+    const t = w3(pl.x, pl.y, pl.name.includes("foundation") ? 0.5 : 2), d = camera.position.clone().sub(t); d.y = 0;
+    if (d.length() < 1) d.set(1, 0, 1); d.setLength(pl.dist); const to = t.clone().add(d); to.y = t.y + pl.up; fly(to, t, 1000);
+  }
+  $("places").innerHTML = `<span class="lab" style="align-self:center">Go to</span>` + PLACES.map((p, i) => `<button data-p="${i}">${p.name}</button>`).join("");
+  $("places").addEventListener("click", e => { const b = e.target.closest("button"); if (b) goPlace(PLACES[+b.dataset.p]); });
+  const pinGroup = new THREE.Group(); scene.add(pinGroup);
+  for (const pl of PLACES) {
+    const c = document.createElement("canvas"), g = c.getContext("2d"), f = 30; g.font = `600 ${f}px Figtree, system-ui, sans-serif`;
+    const tw = Math.ceil(g.measureText(pl.name).width) + 28; c.width = tw; c.height = 84;
+    g.font = `600 ${f}px Figtree, system-ui, sans-serif`; g.fillStyle = "rgba(16,19,20,.85)"; g.beginPath(); g.roundRect ? g.roundRect(0, 0, tw, 46, 12) : g.rect(0, 0, tw, 46); g.fill();
+    g.fillStyle = "#ffb400"; g.beginPath(); g.moveTo(tw / 2 - 9, 46); g.lineTo(tw / 2 + 9, 46); g.lineTo(tw / 2, 62); g.fill();
+    g.fillStyle = "#eef0ee"; g.fillText(pl.name, 14, 33);
+    const tex = new THREE.CanvasTexture(c); tex.encoding = THREE.sRGBEncoding;
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, sizeAttenuation: false, transparent: true }));
+    sp.center.set(0.5, 22 / 84); sp.userData = { pl, w: tw, h: 84 }; sp.renderOrder = 10; pinGroup.add(sp);
+  }
+  function pinLayout() { const k = 0.42 / Math.max(500, el.clientHeight);
+    for (const sp of pinGroup.children) { const { pl, w, h } = sp.userData; sp.position.copy(w3(pl.x, pl.y, pl.ring ? 2 : 4)); sp.scale.set(w * k, h * k, 1); } }
+  pinGroup.visible = state.layers.pins; repaint();
+
+  // ---- touch, mouse and keys ----
+  // one finger or left mouse drag: look around from where you are. The view follows the finger.
+  // two fingers or right mouse drag: grab the land and slide it; pinch or wheel: move toward the spot under your fingers.
+  const el = renderer.domElement, ptrs = new Map(); let lastTap = 0, tapStart = null, pinch = null, grab = null;
+  const ndc = (cx, cy) => { const r = el.getBoundingClientRect(); return [(cx - r.left) / r.width * 2 - 1, -(cy - r.top) / r.height * 2 + 1]; };
+  // double-tap or double-click: fly toward that spot, ending a short way off and facing it
+  function flyTo(cx, cy) { const hit = hitAt(...ndc(cx, cy)); if (!hit) return;
+    const d = camera.position.clone().sub(hit.point); d.setLength(Math.min(d.length() * 0.45, 120)); d.y = Math.max(d.y, 3);
+    fly(hit.point.clone().add(d), hit.point.clone(), 800); }
+  function move(fw, rt, up) { const f = new THREE.Vector3(-Math.sin(look.yaw), 0, -Math.cos(look.yaw)), r = new THREE.Vector3(Math.cos(look.yaw), 0, -Math.sin(look.yaw));
+    camera.position.addScaledVector(f, fw).addScaledVector(r, rt); camera.position.y += up; }
+  const perPx = () => 2 * Math.tan(camera.fov * Math.PI / 360) / el.clientHeight;  // radians of view per screen pixel
+  // the point on a level plane at height y under screen position (cx, cy), or null if that ray points above it
+  function onPlane(cx, cy, y) { camera.updateMatrixWorld(); m.set(...ndc(cx, cy)); ray.setFromCamera(m, camera); const o = ray.ray.origin, d = ray.ray.direction;
+    if (Math.abs(d.y) < 1e-4) return null; const t = (y - o.y) / d.y; if (t <= 0 || t > 20000) return null; return o.clone().addScaledVector(d, t); }
+  // a grab starts on the land under the fingers; if that is sky, on a plane a little below the camera
+  function startGrab(cx, cy) { const h = hitAt(...ndc(cx, cy)); const y = h ? h.point.y : camera.position.y - Math.max(20, aboveGround());
+    const p = h ? h.point : onPlane(cx, cy, y); grab = p ? { y, p } : null; }
+  function slideTo(cx, cy) { if (!grab) return; const q = onPlane(cx, cy, grab.y); if (!q) return;
+    const dv = grab.p.clone().sub(q); dv.y = 0; const lim = Math.max(50, aboveGround() * 3); if (dv.length() > lim) dv.setLength(lim);
+    camera.position.add(dv); const now = performance.now(), dt = Math.max(8, now - (vel.t || now)); vel.slide.copy(dv).divideScalar(dt); vel.t = now; }
+  function zoomToward(target, f) {  // f < 1 moves closer
+    const d = camera.position.clone().sub(target), L = d.length(); let nl = L * f; if (nl < 3) nl = 3; camera.position.copy(target).addScaledVector(d, nl / L); }
+  const vel = { yaw: 0, pitch: 0, slide: new THREE.Vector3(), t: 0 }; let busyUntil = 0;
+  const mid = () => { const v = [...ptrs.values()]; return [(v[0].x + v[1].x) / 2, (v[0].y + v[1].y) / 2, Math.hypot(v[0].x - v[1].x, v[0].y - v[1].y)]; };
+  function busy() { busyUntil = performance.now() + 350; lowRes(true); }
+  el.addEventListener("contextmenu", e => e.preventDefault());
+  el.addEventListener("pointerdown", e => { el.setPointerCapture(e.pointerId); anim = null; $("hint").style.opacity = 0; vel.yaw = vel.pitch = 0; vel.slide.set(0, 0, 0); vel.t = 0;
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, slide: e.button === 2 || e.shiftKey }); tapStart = ptrs.size === 1 ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
+    if (ptrs.size === 1 && (e.button === 2 || e.shiftKey)) startGrab(e.clientX, e.clientY);
+    if (ptrs.size === 2) { pinch = mid(); startGrab(pinch[0], pinch[1]); } busy(); });
+  el.addEventListener("pointermove", e => { const p = ptrs.get(e.pointerId); if (!p) return; const dx = e.clientX - p.x, dy = e.clientY - p.y; busy();
+    if (ptrs.size === 1) {
+      if (p.slide) slideTo(e.clientX, e.clientY);
+      else { const k = perPx(), now = performance.now(), dt = Math.max(8, now - (vel.t || now));
+        look.yaw += dx * k; look.pitch += dy * k; const cl = v => Math.max(-0.002, Math.min(0.002, v)); vel.yaw = cl(dx * k / dt); vel.pitch = cl(dy * k / dt); vel.t = now; }
+      p.x = e.clientX; p.y = e.clientY;
+    } else if (ptrs.size === 2) { p.x = e.clientX; p.y = e.clientY; const [mx, my, d] = mid();
+      if (pinch[2] > 20 && d > 20 && grab) zoomToward(grab.p, pinch[2] / d);
+      slideTo(mx, my); pinch = [mx, my, d]; } });
+  const up = e => { if (!ptrs.delete(e.pointerId)) return;
+    if (ptrs.size === 1) { const [q] = ptrs.values(); grab = null; if (q.slide) startGrab(q.x, q.y); }
+    pinch = ptrs.size === 2 ? mid() : null; if (ptrs.size) tapStart = null;
+    if (!ptrs.size) { grab = null; if (performance.now() - vel.t > 60) { vel.yaw = vel.pitch = 0; vel.slide.set(0, 0, 0); } }
+    if (e.pointerType !== "mouse" && tapStart && Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) < 12 && performance.now() - tapStart.t < 300) {
+      const now = performance.now(); if (now - lastTap < 350) { flyTo(e.clientX, e.clientY); lastTap = 0; } else lastTap = now; }
+    tapStart = null; };
+  el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
+  el.addEventListener("dblclick", e => flyTo(e.clientX, e.clientY));
+  el.addEventListener("wheel", e => { e.preventDefault(); anim = null; busy();
+    const h = hitAt(...ndc(e.clientX, e.clientY)), t = h ? h.point : onPlane(e.clientX, e.clientY, camera.position.y - Math.max(20, aboveGround()));
+    const dy = e.deltaMode === 1 ? e.deltaY * 30 : e.deltaY; if (t) zoomToward(t, Math.exp(Math.max(-0.5, Math.min(0.5, dy * 0.0015)))); }, { passive: false });
+  const keys = new Set();
+  addEventListener("keydown", e => { if (e.target.closest && e.target.closest("input")) return; keys.add(e.key.toLowerCase()); });
+  addEventListener("keyup", e => keys.delete(e.key.toLowerCase())); addEventListener("blur", () => keys.clear());
+  function keyMove(dt) { if (!keys.size) return; anim = null; busy(); const s = Math.max(8, aboveGround()) * 1.2 * dt, h = k => keys.has(k) ? 1 : 0;
+    move((h("w") + h("arrowup") - h("s") - h("arrowdown")) * s, (h("d") + h("arrowright") - h("a") - h("arrowleft")) * s, (h("e") - h("q")) * s); }
+  // after a flick, the look and the slide carry on and slow down over about a third of a second
+  function coast(dt) { if (ptrs.size) return; const k = Math.exp(-dt / 0.25);
+    if (Math.abs(vel.yaw) + Math.abs(vel.pitch) > 1e-5) { look.yaw += vel.yaw * dt * 1000; look.pitch += vel.pitch * dt * 1000; vel.yaw *= k; vel.pitch *= k; busy(); }
+    if (vel.slide.lengthSq() > 1e-8) { const cap = Math.max(15, aboveGround()) / 1000; if (vel.slide.length() > cap) vel.slide.setLength(cap);  // metres per ms
+      camera.position.addScaledVector(vel.slide, dt * 1000); vel.slide.multiplyScalar(k); busy(); } }
+  // draw fewer pixels while the view is moving, full sharpness once it stops
+  const fullDPR = Math.min(devicePixelRatio, 2), moveDPR = Math.min(fullDPR, 1.25); let lowNow = false;
+  function lowRes(on) { if (on === lowNow || fullDPR <= moveDPR) return; lowNow = on; renderer.setPixelRatio(on ? moveDPR : fullDPR); }
+
+  function resize() { const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); pinLayout(); }
+  addEventListener("resize", resize); resize();
+  camera.position.copy(w3(W / 2 - 700, -900, 1500)); aim(w3(W / 2, Hm / 2));
+  let lastLOD = 0, lastT = 0;
+  renderer.setAnimationLoop(now => { const dt = Math.min(0.1, (now - (lastT || now)) / 1000); lastT = now;
+    if (anim) { anim(now); busy(); } keyMove(dt); coast(dt); applyLook(); if (lowNow && now > busyUntil) lowRes(false);
+    if (now - lastLOD > 250) { lastLOD = now; updateLOD(); } renderer.render(scene, camera); });
+  $("load").remove(); setTimeout(() => $("hint").style.opacity = 0, 7000);
+}
+main().catch(err => { $("lt").textContent = "The model did not load: " + err.message; console.error(err); });
+}
