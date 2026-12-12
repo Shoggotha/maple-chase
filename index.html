@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Maple Chase lidar</title>
+<title>Maple Chase · Windham, Vermont</title>
 <style>
 /* VOICE quiet field instrument, the lidar is the subject
    IDEA a surveyor's relief model on a dark table
@@ -87,7 +87,7 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 </head>
 <body>
 <canvas id="c"></canvas>
-<div class="chip"><div><b>Maple Chase lidar</b><span id="res">2023 bare earth, 35 cm survey</span></div><button id="helpBtn" aria-label="How to move around">?</button></div>
+<div class="chip"><div><b>Maple Chase · Windham, Vermont</b><span id="res">2023 bare earth, 35 cm survey</span></div><button id="helpBtn" aria-label="How to move around">?</button></div>
 <button id="compass" aria-label="Turn to face north"><svg viewBox="-15 -15 30 30" aria-hidden="true"><g id="needle"><path d="M0 -12 L4 0 L-4 0Z" fill="#ff5a4a"/><path d="M0 12 L4 0 L-4 0Z" fill="#cfd3d1"/></g></svg></button>
 <div id="trails" class="strip" aria-label="Trails" hidden></div>
 <div id="map" class="strip" aria-label="Map" hidden></div>
@@ -100,7 +100,7 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
   <button data-open="map" aria-expanded="false"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 3 2 8l10 5 10-5z"/><path d="m2 12 10 5 10-5"/><path d="m2 16 10 5 10-5"/></svg></span>Map</button>
   <button data-open="places" aria-expanded="false"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 21s-6.5-6.1-6.5-11a6.5 6.5 0 0 1 13 0c0 4.9-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/></svg></span>Places</button>
 </nav>
-<div id="load"><div><b>Loading the lidar model</b><div id="bar"><i></i></div><div class="lab" id="lt">Starting</div></div></div>
+<div id="load"><div><b>Loading the map</b><div id="bar"><i></i></div><div class="lab" id="lt">Starting</div></div></div>
 <script src="vendor/three.min.js"></script>
 <script src="viewer.js"></script>
 </body>
