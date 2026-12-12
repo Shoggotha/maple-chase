@@ -179,7 +179,6 @@ async function main() {
     for (const t of tiles) if (t.fine && t.fine.mode !== ground && !t.fine.refreshing) refreshTile(t).catch(() => {});
     const next = want.find(t => !t.fine && !t.loading); if (next) loadFine(next).catch(() => { next.loading = false; });
     const fine = tiles.filter(t => t.fine).length;
-    $("res").textContent = fine ? `Full 35 cm detail on ${fine} tile${fine > 1 ? "s" : ""} near you` : "2023 lidar · zoom in for full 35 cm detail";
   }
 
   function repaint() {
@@ -188,8 +187,13 @@ async function main() {
   }
 
   // ---- tree tops: a see-through surface above the ground (2023 first-return lidar, 1 m) ----
-  let veg = null, canopy = null;
-  async function loadVeg() {
+  // One load only: on a slow phone every slider step used to start its own load, each adding a tree layer the slider could no longer reach.
+  let veg = null, canopy = null, vegLoading = null;
+  function loadVeg() {
+    if (!vegLoading) vegLoading = buildVeg().catch(err => { vegLoading = null; throw err; });
+    return vegLoading;
+  }
+  async function buildVeg() {
     if (veg) return;
     const [cp, colBm] = await Promise.all([get("canopy_1m.png").then(pixels), get("canopy_colour_1m.jpg").then(b => createImageBitmap(b))]);
     const cc = document.createElement("canvas"); cc.width = colBm.width; cc.height = colBm.height; const cx = cc.getContext("2d"); cx.drawImage(colBm, 0, 0);
@@ -633,7 +637,7 @@ async function main() {
       try { await wholeFor(g); } catch (err) { b.setAttribute("aria-pressed", false); $("res").textContent = "That picture did not load"; return; }
       if (b.getAttribute("aria-pressed") !== "true") return;  // another choice was made while this one loaded
       ground = settings.ground = g; saveSettings(); $("res").textContent = RES; repaint(); updateLOD(); } });
-  const RES = $("res").textContent;
+  const RES = "Windham · Vermont";
   // trees: how solid the tree tops are, 0 (off) to 100%. They load the first time they are needed.
   const setTr = v => { $("trV").textContent = v ? v + "%" : "off"; };
   $("tr").value = Math.round(state.treeOp * 100); setTr(+$("tr").value);
