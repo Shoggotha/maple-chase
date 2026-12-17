@@ -78,28 +78,30 @@ async function main() {
       for (const c of extra.contours) if (c.i === idx) { const p = c.p; g.moveTo(X(p[0]), Y(p[1])); for (let q = 2; q < p.length; q += 2) g.lineTo(X(p[q]), Y(p[q + 1])); }
       g.stroke();
     }
-    if (lay.mask) {  // tint outside the property, the print map's brown a little stronger to read on grey
+    if (lay.mask) {  // shade outside the property: the final print map's neutral charcoal at 32 %
       g.beginPath(); g.rect(0, 0, w, h);
       for (const poly of extra.property) for (const ring of poly) ring.forEach(([x, y], q) => q ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y)));
-      g.fillStyle = "rgba(70,55,40,.3)"; g.fill("evenodd");
+      g.fillStyle = "rgba(22,22,24,.32)"; g.fill("evenodd");
     }
-    // line styles from the QGIS print map, widths and dashes in millimetres (MM pixels each at k = 1)
+    // line styles from the final print map (16 Dec), widths and dashes in millimetres (MM pixels each at k = 1)
     const line = (list, colour, mm, dash, cap = "round", off = 0) => { if (!list.length) return;
       g.lineWidth = mm * MM * k; g.setLineDash((dash || []).map(d => d * MM * k)); g.lineDashOffset = off * MM * k; g.lineJoin = "round"; g.lineCap = cap; g.strokeStyle = colour;
       g.beginPath(); for (const it of list) it.pts.forEach(([x, y], q) => q ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y))); g.stroke(); g.lineDashOffset = 0; };
-    const rgba = (hex, a) => `rgba(${parseInt(hex.slice(1, 3), 16)},${parseInt(hex.slice(3, 5), 16)},${parseInt(hex.slice(5, 7), 16)},${a})`;
-    if (lay.streams) line(L.streams, "rgb(40,110,190)", 0.3, null, "square");
+    // bottom to top as printed: property band, streams, stone walls, driveway, possible trails, trails
+    if (lay.property) { line(L.property_line, "rgba(150,30,30,.59)", 1.5, null, "butt"); line(L.property_line, "rgb(120,20,20)", 0.22, null, "butt"); }
+    if (lay.streams) line(L.streams, "rgb(30,95,185)", 0.58, null, "round");
     // stone walls: light grey dashes on a dark casing, so they read on the pale lidar and on the photos
     if (lay.walls) { line(L.stone_walls, "rgba(25,24,22,.75)", 0.95, null, "butt"); line(L.stone_walls, "rgba(232,231,226,.95)", 0.55, [2.2, 1], "butt"); }
-    if (lay.property) line(L.property_line, "rgb(150,30,30)", 0.7);
     const drive = t => /driveway/i.test(t.name);
     if (lay.trails) line(L.trails.filter(drive), "rgba(60,60,60,.7)", 0.45, [1.6, 0.8], "butt");
-    if (lay.possible) line(L.trails.filter(isPossible), "rgba(201,159,248,.7)", 0.46, [2.4, 1.2, 0.5, 1.2], "square");  // dash dot
+    if (lay.possible) { const pt = L.trails.filter(isPossible);  // faint lilac dots, each with a thin dark ring
+      line(pt, "rgba(38,26,52,.67)", 0.82, [0.01, 1.15], "round"); line(pt, "rgb(214,182,255)", 0.52, [0.01, 1.15], "round"); }
     if (lay.trails) { const on = L.trails.filter(t => !isPossible(t) && !drive(t) && !trailOff[t.name] && !(t.name.includes("+") && trailOff[t.name.split(" + ")[1]]));
-      line(on, "rgba(30,25,20,.52)", 1.05, null);  // dark casing under every trail
+      // every edge first, then every colour, so nothing stacks where trails meet: a hairline dark edge on each blaze-colour dash
+      for (const t of on) line([t], "rgb(58,50,40)", 0.98, t.name.includes("+") ? null : [3, 1.2], "butt");
       for (const t of on) { if (t.name.includes("+")) { const [a, b2] = t.name.split(" + ");  // shared stretch: the two trails' colours take turns
-          line([t], rgba(col(a), .7), 0.7, [3, 3], "butt"); line([t], rgba(col(b2), .7), 0.7, [3, 3], "butt", 3); }
-        else line([t], rgba(col(t.name), .7), 0.7, [3, 1.2]); } }
+          line([t], col(a), 0.78, [3, 3], "butt"); line([t], col(b2), 0.78, [3, 3], "butt", 3); }
+        else line([t], col(t.name), 0.78, [3, 1.2], "butt"); } }
   }
 
   // ---- coarse ground, one mesh per tile, sharing one whole-property texture ----
@@ -599,7 +601,7 @@ async function main() {
   const dashSw = (c, on, off) => `repeating-linear-gradient(90deg,${c} 0 ${on}px,transparent ${on}px ${on + off}px)`;
   function dots() {
     $("trails").innerHTML = TRAILS.map(n => `<button class="dot" data-t="${n}" aria-pressed="${!trailOff[n]}" aria-label="${n}"><i style="background:${col(n)}"></i><span class="tag">${n}</span></button>`).join("") +
-      `<button class="dot" data-k="possible" aria-pressed="${state.layers.possible}" aria-label="Possible trail"><i style="background:${dashSw("rgb(201,159,248)", 4, 3)}"></i><span class="tag">Possible trail</span></button>`;
+      `<button class="dot" data-k="possible" aria-pressed="${state.layers.possible}" aria-label="Possible trail"><i style="background:${dashSw("rgb(214,182,255)", 3, 4)}"></i><span class="tag">Possible trail</span></button>`;
   }
   let nameTimer = 0;
   function nameDots(only) { clearTimeout(nameTimer);
@@ -612,7 +614,7 @@ async function main() {
 
   // Map: five icons. Ground opens four picture bubbles; lines opens five toggles; trees, hills and height each open a slider.
   const GNAMES = [["lidar", "Lidar", "g_lidar.jpg"], ["u", "Summer", "g_u.jpg"], ["s", "Fall", "g_s.jpg"], ["w", "Winter", "g_w.jpg"]];
-  const LINES = [["property", "Property line", "rgb(150,30,30)"], ["walls", "Stone walls", dashSw("rgba(232,231,226,.95)", 5, 2.5)], ["streams", "Streams", "rgb(40,110,190)"],
+  const LINES = [["property", "Property line", "rgba(150,30,30,.6)"], ["walls", "Stone walls", dashSw("rgba(232,231,226,.95)", 5, 2.5)], ["streams", "Streams", "rgb(30,95,185)"],
     ["contours", "Contours", "#6e4623"], ["pins", "Place names", "#ffb400"]];
   const ICON = { ground: '<path d="M12 3 2 8l10 5 10-5z"/><path d="m2 12 10 5 10-5"/><path d="m2 16 10 5 10-5"/>', lines: '<path d="M3 17l5-5 4 3 9-9"/><path d="M3 21h18"/>',
     trees: '<path d="M12 3 6 12h3l-4 6h14l-4-6h3z"/><path d="M12 18v3"/>', hills: '<path d="M2 19l6-9 4 5 3-4 7 8z"/>', height: '<path d="M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4"/>' };
