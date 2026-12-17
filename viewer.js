@@ -19,13 +19,16 @@ const settings = { ground: saved.ground || DEFAULTS.ground };
 function saveSettings() { try { localStorage.setItem("mc-settings", JSON.stringify({ ground: settings.ground, exag: state.exag, treeOp: state.treeOp,
   trailOff, layers: Object.fromEntries(Object.keys(DEFAULTS.layers).map(k => [k, state.layers[k]])) })); } catch (e) {} }
 
+// uncompressed sizes of the first files, so the loading bar can count them; the weights below are each file's share of the total
+const FILE_BYTES = { "map.json": 137040, "height_2m.png": 787902, "lidar.jpg": 2190242, "layers.json": 999645, "tiles.json": 7098, "buildings.json": 582571 };
 async function fetchProgress(url, weight, done) {
   const r = await fetch(url, { cache: "no-cache" }); if (!r.ok) throw new Error(url + " " + r.status);
-  const total = +r.headers.get("content-length") || 0, rd = r.body.getReader(), parts = []; let got = 0;
-  for (;;) { const { value, done: d } = await rd.read(); if (d) break; parts.push(value); got += value.length; done(url, total ? got / total : 0.5, weight); }
-  return new Blob(parts);
+  // the server may send a file compressed, so its content-length can be far below the bytes received: count against the file's own size instead
+  const size = FILE_BYTES[url] || +r.headers.get("content-length") || 1, rd = r.body.getReader(), parts = []; let got = 0;
+  for (;;) { const { value, done: d } = await rd.read(); if (d) break; parts.push(value); got += value.length; done(url, Math.min(1, got / size), weight); }
+  done(url, 1, weight); return new Blob(parts);
 }
-const prog = {}; function onProg(u, f, w) { prog[u] = f * w; const s = Object.values(prog).reduce((a, b) => a + b, 0); $("bar").firstChild.style.width = Math.round(s * 100) + "%"; $("lt").textContent = Math.round(s * 100) + "% received"; }
+const prog = {}; function onProg(u, f, w) { prog[u] = f * w; const s = Math.min(1, Object.values(prog).reduce((a, b) => a + b, 0)); $("bar").firstChild.style.width = Math.round(s * 100) + "%"; $("lt").textContent = Math.round(s * 100) + "% received"; }
 // lossless PNG: red and green hold a 16-bit value (heights in cm), blue a byte
 async function pixels(blob) {
   const bm = await createImageBitmap(blob, { colorSpaceConversion: "none", premultiplyAlpha: "none" });
@@ -36,8 +39,8 @@ async function pixels(blob) {
 const get = async u => (await fetch(u)).blob();
 
 async function main() {
-  const [mapBlob, hBlob, imgBlob, layBlob, tilesBlob, bldBlob] = await Promise.all([fetchProgress("map.json", 0.04, onProg), fetchProgress("height_2m.png", 0.16, onProg),
-    fetchProgress("lidar.jpg", 0.58, onProg), fetchProgress("layers.json", 0.2, onProg), fetchProgress("tiles.json", 0.02, onProg), fetchProgress("buildings.json", 0.02, onProg)]);
+  const [mapBlob, hBlob, imgBlob, layBlob, tilesBlob, bldBlob] = await Promise.all([fetchProgress("map.json", 0.03, onProg), fetchProgress("height_2m.png", 0.17, onProg),
+    fetchProgress("lidar.jpg", 0.47, onProg), fetchProgress("layers.json", 0.21, onProg), fetchProgress("tiles.json", 0.0, onProg), fetchProgress("buildings.json", 0.12, onProg)]);
   const map = JSON.parse(await mapBlob.text()), extra = JSON.parse(await layBlob.text()), TL = JSON.parse(await tilesBlob.text()), buildings = JSON.parse(await bldBlob.text());
   const img = await createImageBitmap(imgBlob);
   const glb = f => fetch(f, { cache: "no-cache" }).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null);
@@ -90,8 +93,8 @@ async function main() {
     // bottom to top as printed: property band, streams, stone walls, driveway, possible trails, trails
     if (lay.property) { line(L.property_line, "rgba(150,30,30,.59)", 1.5, null, "butt"); line(L.property_line, "rgb(120,20,20)", 0.22, null, "butt"); }
     if (lay.streams) line(L.streams, "rgb(30,95,185)", 0.58, null, "round");
-    // stone walls: light grey dashes on a dark casing, so they read on the pale lidar and on the photos
-    if (lay.walls) { line(L.stone_walls, "rgba(25,24,22,.75)", 0.95, null, "butt"); line(L.stone_walls, "rgba(232,231,226,.95)", 0.55, [2.2, 1], "butt"); }
+    // stone walls: short pale dashes with open gaps and a faint dark edge, so the wall's own relief and the photo show between and around them
+    if (lay.walls) { line(L.stone_walls, "rgba(20,18,16,.32)", 0.5, [1.4, 1.6], "butt"); line(L.stone_walls, "rgba(240,236,226,.85)", 0.3, [1.4, 1.6], "butt"); }
     const drive = t => /driveway/i.test(t.name);
     if (lay.trails) line(L.trails.filter(drive), "rgba(60,60,60,.7)", 0.45, [1.6, 0.8], "butt");
     if (lay.possible) { const pt = L.trails.filter(isPossible);  // faint lilac dots, each with a thin dark ring
@@ -641,7 +644,7 @@ async function main() {
 
   // Map: five icons. Ground opens four picture bubbles; lines opens five toggles; trees, hills and height each open a slider.
   const GNAMES = [["lidar", "Lidar", "g_lidar.jpg"], ["u", "Summer", "g_u.jpg"], ["s", "Fall", "g_s.jpg"], ["w", "Winter", "g_w.jpg"]];
-  const LINES = [["property", "Property line", "rgba(150,30,30,.6)"], ["walls", "Stone walls", dashSw("rgba(232,231,226,.95)", 5, 2.5)], ["streams", "Streams", "rgb(30,95,185)"],
+  const LINES = [["property", "Property line", "rgba(150,30,30,.6)"], ["walls", "Stone walls", dashSw("rgba(240,236,226,.85)", 4, 4)], ["streams", "Streams", "rgb(30,95,185)"],
     ["contours", "Contours", "#6e4623"], ["pins", "Place names", "#ffb400"]];
   const ICON = { ground: '<path d="M12 3 2 8l10 5 10-5z"/><path d="m2 12 10 5 10-5"/><path d="m2 16 10 5 10-5"/>', lines: '<path d="M3 17l5-5 4 3 9-9"/><path d="M3 21h18"/>',
     trees: '<path d="M12 3 6 12h3l-4 6h14l-4-6h3z"/><path d="M12 18v3"/>', hills: '<path d="M2 19l6-9 4 5 3-4 7 8z"/>', height: '<path d="M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4"/>' };
