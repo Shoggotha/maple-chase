@@ -180,7 +180,7 @@ async function main() {
     const want = ranked.filter(([dist], i) => dist < NEAR && i < MAXFINE).map(r => r[1]);
     for (const t of tiles) if (t.fine && t.fine.mode !== ground && !t.fine.refreshing) refreshTile(t).catch(() => {});
     const next = want.find(t => !t.fine && !t.loading); if (next) loadFine(next).catch(() => { next.loading = false; });
-    const fine = tiles.filter(t => t.fine).length;
+    const fine = tiles.filter(t => t.fine).length; trunkLook();
   }
 
   function repaint() {
@@ -216,14 +216,41 @@ async function main() {
     geo.setAttribute("color", new THREE.BufferAttribute(cols, 3)); geo.setIndex(new THREE.BufferAttribute(idx, 1));
     canopy = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, side: THREE.DoubleSide }));
     canopy.userData = { top: Float32Array.from(top), gnd: Float32Array.from(gnd) };
-    scene.add(canopy); veg = true; vegHeights(); vegLook();
+    scene.add(canopy); veg = true; vegHeights(); vegLook(); loadTrunks().catch(() => {});
   }
   function vegHeights() {
     if (!veg) return; const e = state.exag;
     { const p = canopy.geometry.attributes.position.array, { top, gnd } = canopy.userData; for (let q = 0; q < top.length; q++) p[q * 3 + 1] = top[q] + gnd[q] * (e - 1);
       canopy.geometry.attributes.position.needsUpdate = true; canopy.geometry.computeVertexNormals(); canopy.geometry.computeBoundingSphere(); }
   }
+  // ---- tree trunks: one for each crown found in the 2023 lidar (74,592 in the frame, 26,690 of them on the property), drawn only near the camera ----
+  // trunks.bin: 4 uint16 a tree, x and y (metres from the frame's south-west corner) × 25, height above ground × 100, 1 for evergreen
+  let trunks = null; const TRUNK_CH = 60, TRUNK_NEAR = 170;
+  async function loadTrunks() {
+    if (trunks) return; trunks = [];
+    const a = new Uint16Array(await (await get("trunks.bin")).arrayBuffer()), n = a.length / 4, cw = Math.ceil(W / TRUNK_CH), buckets = new Map();
+    for (let q = 0; q < n; q++) { const x = a[q * 4] / 25, nn = Hm - a[q * 4 + 1] / 25, key = (((nn / TRUNK_CH) | 0) * cw + ((x / TRUNK_CH) | 0)) * 2 + a[q * 4 + 3];
+      if (!buckets.has(key)) buckets.set(key, []); buckets.get(key).push([x, nn, a[q * 4 + 2] / 100]); }
+    const geo = new THREE.CylinderGeometry(0.6, 1, 1, 6, 1, true); geo.translate(0, 0.5, 0);
+    const mats = [new THREE.MeshLambertMaterial({ color: new THREE.Color(0x5a534a).convertSRGBToLinear() }), new THREE.MeshLambertMaterial({ color: new THREE.Color(0x3f3227).convertSRGBToLinear() })];  // hardwood grey bark, evergreen brown bark, as sRGB colours
+    for (const [key, list] of buckets) { const m = new THREE.InstancedMesh(geo, mats[key & 1], list.length); m.visible = false; m.frustumCulled = false;
+      let cx = 0, cn = 0; for (const [x, nn] of list) { cx += x; cn += nn; }
+      m.userData = { list, cx: cx / list.length, cn: cn / list.length }; scene.add(m); trunks.push(m); }
+    trunkHeights(); trunkLook();
+  }
+  function trunkHeights() {
+    if (!trunks || !trunks.length) return; const e = state.exag, M = new THREE.Matrix4();
+    for (const m of trunks) { m.userData.list.forEach(([x, nn, h], q) => { const r = Math.min(0.35, 0.07 + 0.011 * h), th = h * 0.85;  // trunk up into the crown
+        M.makeScale(r, th, r); M.setPosition(x - W / 2, gAt(x, nn) * e, nn - Hm / 2); m.setMatrixAt(q, M); });
+      m.instanceMatrix.needsUpdate = true; }
+  }
+  function trunkLook() {  // called with the level-of-detail check, four times a second
+    if (!trunks) return; const cp = camera.position, on = veg && state.treeOp > 0;
+    for (const m of trunks) { const u = m.userData, v = on && Math.hypot(cp.x - (u.cx - W / 2), cp.z - (u.cn - Hm / 2), cp.y - gAt(u.cx, u.cn) * state.exag) < TRUNK_NEAR + TRUNK_CH;
+      if (m.visible !== v) { m.visible = v; dirty = true; } }
+  }
   function vegLook() {
+    trunkLook();
     if (!veg) return;
     canopy.visible = state.treeOp > 0; canopy.material.opacity = state.treeOp; canopy.material.depthWrite = state.treeOp > 0.97;
   }
@@ -441,7 +468,7 @@ async function main() {
       g.attributes.color.needsUpdate = true; } }
   bldGroup.visible = state.layers.buildings;
 
-  function setExag(e) { state.exag = e; coarseHeights(); for (const t of tiles) if (t.fine) fineHeights(t); vegHeights(); bldHeights(); }
+  function setExag(e) { state.exag = e; coarseHeights(); for (const t of tiles) if (t.fine) fineHeights(t); vegHeights(); trunkHeights(); bldHeights(); }
   repaint(); setExag(1);
 
   // ---- look-around camera: dragging turns the camera's own view in place; it stays where it is ----
