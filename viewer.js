@@ -44,7 +44,7 @@ async function main() {
   const map = JSON.parse(await mapBlob.text()), extra = JSON.parse(await layBlob.text()), TL = JSON.parse(await tilesBlob.text()), buildings = JSON.parse(await bldBlob.text());
   const img = await createImageBitmap(imgBlob);
   const glb = f => fetch(f, { cache: "no-cache" }).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null);
-  const houseGlb = glb("house.glb"), yardGlb = glb("yard.glb");
+  const houseGlb = glb("house.glb"), yardGlb = glb("yard.glb"), barnGlb = glb("barn.glb"), cabinGlb = glb("cabin.glb");
   // ground picture: the lidar shading, the NAIP summer photo (10 August 2025, 30 cm), the NAIP fall photo (6 November 2021, 60 cm)
   // or the 2024 leaf-off photo (30 cm, flown in early spring before the leaves), all cut to the same 35 cm tiles
   const GROUND = { lidar: ["lidar.jpg", "t"], w: ["photo_w.jpg", "w"], s: ["photo_s.jpg", "s"], u: ["photo_u.jpg", "u"] }, whole = { lidar: img };
@@ -467,7 +467,7 @@ async function main() {
         g.fillStyle = gr; g.fillRect(0, y, 64, 16); g.fillStyle = "#a8a8a8"; g.fillRect(0, y + 14, 64, 2); }
       const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = aniso; return t; })();
     const seamM = seams.clone(); seamM.repeat.set(1 / 0.45, 1); seamM.needsUpdate = true;
-    const MAPS = { Siding: lap, Roof: seamM, Flagstone: yardTex.flag, Fieldstone: yardTex.wall, Cap: yardTex.flag, Tin: yardTex.tin, Gravel: yardTex.gravel, Bed: yardTex.bed };
+    const MAPS = { Siding: lap, Boards: lap, Roof: seamM, Flagstone: yardTex.flag, Fieldstone: yardTex.wall, Cap: yardTex.flag, Tin: yardTex.tin, Gravel: yardTex.gravel, Bed: yardTex.bed };
     const WHITE = new Set(["Gravel", "Bed"]);  // textures that carry their own colour
     const grp = new THREE.Group();
     for (const me of js.meshes) for (const pr of me.primitives) {
@@ -489,6 +489,12 @@ async function main() {
     if (ab && hb) { const grp = parseGLB(ab); grp.name = "House model"; grp.rotation.y = hb.angle * Math.PI / 180;
       grp.userData = { glb: true, gz: 27.5, ox: hb.ox, oy: hb.oy }; bldGroup.remove(bldGroup.getObjectByName("House")); bldGroup.add(grp); } }
   catch (err) { console.warn("house model not loaded", err); }
+  // barn and cabin (build_barn_cabin.py), each in its own lidar grid frame, on its own ground height
+  for (const [name, abP, gz] of [["Barn", barnGlb, 27.85], ["Cabin", cabinGlb, 34.57]]) {
+    try { const ab = await abP, bb = buildings.find(b => b.name === name);
+      if (ab && bb) { const grp = parseGLB(ab); grp.name = name + " model"; grp.rotation.y = bb.angle * Math.PI / 180;
+        grp.userData = { glb: true, gz, ox: bb.ox, oy: bb.oy }; const old = bldGroup.getObjectByName(name); if (old) bldGroup.remove(old); bldGroup.add(grp); } }
+    catch (err) { console.warn(name + " model not loaded", err); } }
   try { const ab = await yardGlb, hb = buildings.find(b => b.name === "House");  // back yard (build_yard.py), in the house's frame
     if (ab && hb) { const grp = parseGLB(ab); grp.name = "Yard model"; grp.rotation.y = hb.angle * Math.PI / 180;
       grp.userData = { glb: true, gz: 27.5, ox: hb.ox, oy: hb.oy }; bldGroup.add(grp); } }
