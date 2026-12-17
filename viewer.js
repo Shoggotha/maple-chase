@@ -238,7 +238,7 @@ async function main() {
   // crowns.py split the canopy into one crown per tree top and wrote tiles/k_c_r.png on the 35 cm tile grid: red is the canopy
   // height in 0.2 m steps, green and the low 4 bits of blue number the crown within the tile, and blue + 128 marks an evergreen
   // (from the VCGI 2022 tree canopy layer, coniferous or deciduous, by majority over the crown; the few crowns it leaves
-  // unclassed go by their colour in the leaf-off and fall photos). Each crown's top is its canopy cells above its underside, as they are; its sides
+  // unclassed go by their colour in the leaf-off and fall photos). Each crown's top is its canopy cells above its underside, at the lidar's heights (pits where a pulse went through a gap in the leaves filled to the leaves round them); its sides
   // drop from the crown's outline to a bowl-shaped underside that closes it. The lidar sees only the top, so the underside is not
   // measured: under the top it sits at 30 % of the tree's height for an evergreen and 50 % for a deciduous tree, and
   // it rises toward the outline. The colour is the summer photo over each cell, a little cooler on evergreens.
@@ -278,9 +278,8 @@ async function main() {
     const base = id => hmax[id] * (ev[id] ? 0.3 : 0.5);
     // two vertices a cell: its top, and the underside below it. The underside is a shallow bowl: at the crown's base under the
     // top, rising toward the outline so the crown thins to its edge, the way a real crown's lower branches spread and lift
-    // a crown is its cells that stand above its own underside; lower cells between crowns are gaps and undergrowth
     for (let q = 0; q < N * N; q++) { const id = ID[q]; if (!id || !want[id] || H[q] < base(id)) continue;
-      const i = q % N, j = (q / N) | 0; if (want[id] === 2 && (i & 1 || j & 1)) continue; const x = x0 + (i + 0.5) * CELL, nn = n0 + (j + 0.5) * CELL, g = gAt(x, nn) * e, h = H[q], t = top[id], d = Math.min(1, Math.hypot(i - t % N, j - ((t / N) | 0)) / Math.max(1, reach[id])), b0 = base(id) - 0.06 * hmax[id], b = b0 + (h - b0) * 0.8 * d * d;
+      const i = q % N, j = (q / N) | 0; if (want[id] === 2 && (i & 1 || j & 1)) continue; const x = x0 + (i + 0.5) * CELL, nn = n0 + (j + 0.5) * CELL, g = gAt(x, nn) * e, h = H[q], t = top[id], d = Math.min(1, Math.hypot(i - t % N, j - ((t / N) | 0)) / Math.max(1, reach[id])), b0 = base(id) - 0.06 * hmax[id], b = Math.max(0.2, Math.min(b0 + (h - b0) * 0.8 * d * d, h - 0.5));
       vid[q] = nv; pos.push(x - W / 2, g + h, nn - Hm / 2, x - W / 2, g + b, nn - Hm / 2);
       c3.setRGB(col[q * 4] / 255, col[q * 4 + 1] / 255, col[q * 4 + 2] / 255);
       if (ev[id]) { c3.r *= 0.86; c3.g *= 0.95; c3.b *= 0.95; }
