@@ -202,7 +202,7 @@ async function main() {
     if (veg) return;
     const [cp, colBm] = await Promise.all([get("canopy_1m.png").then(pixels), get("canopy_colour_1m.jpg").then(b => createImageBitmap(b))]);
     const cc = document.createElement("canvas"); cc.width = colBm.width; cc.height = colBm.height; const cx = cc.getContext("2d"); cx.drawImage(colBm, 0, 0);
-    const cd = cx.getImageData(0, 0, cc.width, cc.height).data, w = cp.w, h = cp.h, B = 3 * CELL;
+    const cd = cx.getImageData(0, 0, cc.width, cc.height).data, w = cp.w, h = cp.h, B = 3 * CELL; vegCol = { cd, w, h, B };
     const vid = new Int32Array(w * h).fill(-1), top = [], gnd = [], xs = [], ns = [], colr = []; let nv = 0;
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const k = j * w + i, v = cp.d[k * 4] * 256 + cp.d[k * 4 + 1]; if (!v) continue;
       const x = (i + .5) * B, n = (j + .5) * B; vid[k] = nv++; xs.push(x); ns.push(n); top.push(v / 100); gnd.push(gAt(x, n));
@@ -217,7 +217,11 @@ async function main() {
     const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
     const cols = new Float32Array(colr); for (let q = 0; q < cols.length; q++) cols[q] = Math.pow(cols[q], 2.2);
     geo.setAttribute("color", new THREE.BufferAttribute(cols, 3)); geo.setIndex(new THREE.BufferAttribute(idx, 1));
-    canopy = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, side: THREE.DoubleSide }));
+    const cmat_ = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, side: THREE.DoubleSide });
+    cmat_.onBeforeCompile = sh => { sh.uniforms.uCam = cutU.cam; sh.uniforms.uR = cutU.r;  // no sheet within uR of the camera: single trees stand there instead
+      sh.vertexShader = "varying vec2 vWP;\n" + sh.vertexShader.replace("#include <project_vertex>", "#include <project_vertex>\n vWP = (modelMatrix * vec4(transformed, 1.0)).xz;");
+      sh.fragmentShader = "uniform vec2 uCam; uniform float uR; varying vec2 vWP;\n" + sh.fragmentShader.replace("void main() {", "void main() {\n if (distance(vWP, uCam) < uR) discard;"); };
+    canopy = new THREE.Mesh(geo, cmat_);
     canopy.userData = { top: Float32Array.from(top), gnd: Float32Array.from(gnd) };
     scene.add(canopy); veg = true; vegHeights(); vegLook(); loadTrunks().catch(() => {});
   }
@@ -226,30 +230,62 @@ async function main() {
     { const p = canopy.geometry.attributes.position.array, { top, gnd } = canopy.userData; for (let q = 0; q < top.length; q++) p[q * 3 + 1] = top[q] + gnd[q] * (e - 1);
       canopy.geometry.attributes.position.needsUpdate = true; canopy.geometry.computeVertexNormals(); canopy.geometry.computeBoundingSphere(); }
   }
-  // ---- tree trunks: one for each crown found in the 2023 lidar (74,592 in the frame, 26,690 of them on the property), drawn only near the camera ----
-  // trunks.bin: 4 uint16 a tree, x and y (metres from the frame's south-west corner) × 25, height above ground × 100, 1 for evergreen
-  let trunks = null; const TRUNK_CH = 60, TRUNK_NEAR = 170;
+  // ---- single trees near the camera: one for each crown found in the 2023 lidar (74,592 in the frame, 26,690 of them on the property).
+  // trees.bin: 5 uint16 a tree, x and y (metres from the frame's south-west corner) × 25, height above ground × 100, crown radius × 100, 1 for evergreen.
+  // Each tree is a trunk and a crown: a cone for an evergreen, a rounded crown for a hardwood, coloured from the summer photo over it. Trees are grouped in
+  // 60 m squares; the squares around the camera are drawn, and the lidar canopy sheet is cut away over the same circle so the two never overlap.
+  let trunks = null, vegCol = null; const TRUNK_CH = 60, TREE_NEAR = 210, cutU = { cam: { value: new THREE.Vector2() }, r: { value: 0 } };
   async function loadTrunks() {
     if (trunks) return; trunks = [];
-    const a = new Uint16Array(await (await get("trunks.bin")).arrayBuffer()), n = a.length / 4, cw = Math.ceil(W / TRUNK_CH), buckets = new Map();
-    for (let q = 0; q < n; q++) { const x = a[q * 4] / 25, nn = Hm - a[q * 4 + 1] / 25, key = (((nn / TRUNK_CH) | 0) * cw + ((x / TRUNK_CH) | 0)) * 2 + a[q * 4 + 3];
-      if (!buckets.has(key)) buckets.set(key, []); buckets.get(key).push([x, nn, a[q * 4 + 2] / 100]); }
-    const geo = new THREE.CylinderGeometry(0.6, 1, 1, 6, 1, true); geo.translate(0, 0.5, 0);
-    const mats = [new THREE.MeshLambertMaterial({ color: new THREE.Color(0x5a534a).convertSRGBToLinear() }), new THREE.MeshLambertMaterial({ color: new THREE.Color(0x3f3227).convertSRGBToLinear() })];  // hardwood grey bark, evergreen brown bark, as sRGB colours
-    for (const [key, list] of buckets) { const m = new THREE.InstancedMesh(geo, mats[key & 1], list.length); m.visible = false; m.frustumCulled = false;
+    const a = new Uint16Array(await (await get("trees.bin")).arrayBuffer()), n = a.length / 5, cw = Math.ceil(W / TRUNK_CH), buckets = new Map();
+    for (let q = 0; q < n; q++) { const o = q * 5, x = a[o] / 25, nn = Hm - a[o + 1] / 25, key = (((nn / TRUNK_CH) | 0) * cw + ((x / TRUNK_CH) | 0)) * 2 + a[o + 4];
+      if (!buckets.has(key)) buckets.set(key, []); buckets.get(key).push([x, nn, a[o + 2] / 100, a[o + 3] / 100, (q * 2654435761 >>> 0) / 4294967296]); }
+    const trunkGeo = new THREE.CylinderGeometry(0.6, 1, 1, 6, 1, true); trunkGeo.translate(0, 0.5, 0);
+    // crowns: smooth, a little lumpy, and darker underneath (vertex shade times the tree's own colour)
+    function shadeUp(g, lo, hi) { const p = g.attributes.position, c = new Float32Array(p.count * 3);
+      for (let q = 0; q < p.count; q++) { const v = lo + (hi - lo) * Math.min(1, Math.max(0, p.getY(q))); c[q * 3] = c[q * 3 + 1] = c[q * 3 + 2] = v; }
+      g.setAttribute("color", new THREE.BufferAttribute(c, 3)); }
+    const cone = new THREE.ConeGeometry(1, 1, 10, 4); cone.translate(0, 0.5, 0);  // evergreen crown, base at 0, tip at 1
+    { const p = cone.attributes.position; for (let q = 0; q < p.count; q++) { const y = p.getY(q), k = 1 + 0.18 * Math.sin(y * 4 * Math.PI) ** 2 * (1 - y);  // soft tiers of branches
+        p.setX(q, p.getX(q) * k); p.setZ(q, p.getZ(q) * k); } cone.computeVertexNormals(); shadeUp(cone, 0.55, 1.05); }
+    const ball = new THREE.SphereGeometry(1, 14, 9); ball.translate(0, 1, 0); ball.scale(1, 0.5, 1);  // hardwood crown, bottom at 0, top at 1
+    { const p = ball.attributes.position, d = new THREE.Vector3();
+      for (let q = 0; q < p.count; q++) { d.set(p.getX(q), p.getY(q) * 2 - 1, p.getZ(q)).normalize();
+        const k = 1 + 0.11 * Math.sin(d.x * 5.1 + 1.3) * Math.sin(d.z * 4.7) + 0.07 * Math.sin(d.y * 6.3 + d.x * 3);  // lumps of foliage
+        p.setX(q, p.getX(q) * k); p.setZ(q, p.getZ(q) * k); p.setY(q, 0.5 + (p.getY(q) - 0.5) * k); }
+      ball.computeVertexNormals(); shadeUp(ball, 0.6, 1.08); }
+    const lin = h => new THREE.Color(h).convertSRGBToLinear();
+    const barks = [new THREE.MeshLambertMaterial({ color: lin(0x5a534a) }), new THREE.MeshLambertMaterial({ color: lin(0x3f3227) })];  // hardwood grey bark, evergreen brown bark
+    const leaf = new THREE.MeshLambertMaterial({ transparent: true, vertexColors: true });
+    for (const [key, list] of buckets) { const ev = key & 1;
+      const t = new THREE.InstancedMesh(trunkGeo, barks[ev], list.length), c = new THREE.InstancedMesh(ev ? cone : ball, leaf, list.length);
       let cx = 0, cn = 0; for (const [x, nn] of list) { cx += x; cn += nn; }
-      m.userData = { list, cx: cx / list.length, cn: cn / list.length }; scene.add(m); trunks.push(m); }
+      const col = new THREE.Color();
+      list.forEach(([x, nn, h, r, rnd], q) => {  // crown colour: the summer photo at the tree, a touch darker for evergreens, varied a little per tree
+        if (vegCol) { const i = Math.min(vegCol.w - 1, (x / vegCol.B) | 0), j = Math.min(vegCol.h - 1, (nn / vegCol.B) | 0), k = (j * vegCol.w + i) * 4;
+          col.setRGB(vegCol.cd[k] / 255, vegCol.cd[k + 1] / 255, vegCol.cd[k + 2] / 255); } else col.setRGB(0.33, 0.4, 0.26);
+        col.multiplyScalar((ev ? 0.9 : 1) * (0.9 + 0.2 * rnd)).convertSRGBToLinear(); c.setColorAt(q, col); });
+      for (const m of [t, c]) { m.visible = false; m.frustumCulled = false; m.userData = { list, ev, crown: m === c, cx: cx / list.length, cn: cn / list.length }; scene.add(m); trunks.push(m); }
+    }
     trunkHeights(); trunkLook();
   }
   function trunkHeights() {
-    if (!trunks || !trunks.length) return; const e = state.exag, M = new THREE.Matrix4();
-    for (const m of trunks) { m.userData.list.forEach(([x, nn, h], q) => { const r = Math.min(0.35, 0.07 + 0.011 * h), th = h * 0.85;  // trunk up into the crown
-        M.makeScale(r, th, r); M.setPosition(x - W / 2, gAt(x, nn) * e, nn - Hm / 2); m.setMatrixAt(q, M); });
+    if (!trunks || !trunks.length) return; const e = state.exag, M = new THREE.Matrix4(), Q = new THREE.Quaternion(), S = new THREE.Vector3(), T = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+    for (const m of trunks) { const { list, ev, crown } = m.userData;
+      list.forEach(([x, nn, h, r, rnd], q) => { const g = gAt(x, nn) * e;
+        // an evergreen's cone starts a fifth of the way up; a hardwood's crown fills the top 60 % of the tree
+        if (crown) { const b = ev ? h * 0.2 : h * 0.4, rr = ev ? r * 0.85 : r; S.set(rr, h - b, rr); T.set(x - W / 2, g + b, nn - Hm / 2); Q.setFromAxisAngle(up, rnd * 6.283); }
+        else { const rr = Math.min(0.35, 0.07 + 0.011 * h); S.set(rr, h * 0.85, rr); T.set(x - W / 2, g, nn - Hm / 2); Q.identity(); }
+        M.compose(T, Q, S); m.setMatrixAt(q, M); });
       m.instanceMatrix.needsUpdate = true; }
   }
   function trunkLook() {  // called with the level-of-detail check, four times a second
-    if (!trunks) return; const cp = camera.position, on = veg && state.treeOp > 0;
-    for (const m of trunks) { const u = m.userData, v = on && Math.hypot(cp.x - (u.cx - W / 2), cp.z - (u.cn - Hm / 2), cp.y - gAt(u.cx, u.cn) * state.exag) < TRUNK_NEAR + TRUNK_CH;
+    const cp = camera.position, on = veg && state.treeOp > 0, alt = cp.y - gAt(cp.x + W / 2, cp.z + Hm / 2) * state.exag;
+    const R = on && trunks && trunks.length && alt < TREE_NEAR ? Math.sqrt(TREE_NEAR * TREE_NEAR - alt * alt) : 0;  // the circle on the ground within TREE_NEAR of the camera
+    if (cutU.r.value !== R || cutU.cam.value.x !== cp.x || cutU.cam.value.y !== cp.z) { cutU.r.value = R; cutU.cam.value.set(cp.x, cp.z); dirty = true; }
+    if (!trunks) return;
+    for (const m of trunks) { const u = m.userData, v = R > 0 && Math.hypot(cp.x - (u.cx - W / 2), cp.z - (u.cn - Hm / 2)) < R + TRUNK_CH * 0.75;
+      if (u.crown) { m.material.opacity = state.treeOp; m.material.depthWrite = state.treeOp > 0.97; }
       if (m.visible !== v) { m.visible = v; dirty = true; } }
   }
   function vegLook() {
