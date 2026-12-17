@@ -207,11 +207,15 @@ async function main() {
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const k = j * w + i, v = cp.d[k * 4] * 256 + cp.d[k * 4 + 1]; if (!v) continue;
       const x = (i + .5) * B, n = (j + .5) * B; vid[k] = nv++; xs.push(x); ns.push(n); top.push(v / 100); gnd.push(gAt(x, n));
       colr.push(cd[k * 4] / 255, cd[k * 4 + 1] / 255, cd[k * 4 + 2] / 255); }
+    // two neighbouring cells of different crowns (blue: crown number) more than 1.5 m apart in height are not joined
+    const split = (k1, k2) => cp.d[k1 * 4 + 2] !== cp.d[k2 * 4 + 2] && Math.abs((cp.d[k1 * 4] - cp.d[k2 * 4]) * 256 + cp.d[k1 * 4 + 1] - cp.d[k2 * 4 + 1]) > 150;
     let nq = 0;
     for (let pass = 0; pass < 2; pass++) {
       if (pass) var idx = new Uint32Array(nq * 6); let m = 0;
       for (let j = 0; j < h - 1; j++) for (let i = 0; i < w - 1; i++) { const a = vid[j * w + i], b = vid[j * w + i + 1], c = vid[(j + 1) * w + i], d = vid[(j + 1) * w + i + 1];
-        if (a < 0 || b < 0 || c < 0 || d < 0) continue; if (!pass) { nq++; continue; } idx[m++] = a; idx[m++] = c; idx[m++] = b; idx[m++] = b; idx[m++] = c; idx[m++] = d; }
+        if (a < 0 || b < 0 || c < 0 || d < 0) continue;
+        if (split(j * w + i, j * w + i + 1) || split(j * w + i, (j + 1) * w + i) || split(j * w + i + 1, (j + 1) * w + i + 1) || split((j + 1) * w + i, (j + 1) * w + i + 1) || split(j * w + i, (j + 1) * w + i + 1)) continue;
+        if (!pass) { nq++; continue; } idx[m++] = a; idx[m++] = c; idx[m++] = b; idx[m++] = b; idx[m++] = c; idx[m++] = d; }
     }
     const pos = new Float32Array(nv * 3); for (let q = 0; q < nv; q++) { pos[q * 3] = xs[q] - W / 2; pos[q * 3 + 2] = ns[q] - Hm / 2; }
     const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
@@ -230,63 +234,103 @@ async function main() {
     { const p = canopy.geometry.attributes.position.array, { top, gnd } = canopy.userData; for (let q = 0; q < top.length; q++) p[q * 3 + 1] = top[q] + gnd[q] * (e - 1);
       canopy.geometry.attributes.position.needsUpdate = true; canopy.geometry.computeVertexNormals(); canopy.geometry.computeBoundingSphere(); }
   }
-  // ---- single trees near the camera: one for each crown found in the 2023 lidar (74,592 in the frame, 26,690 of them on the property).
-  // trees.bin: 5 uint16 a tree, x and y (metres from the frame's south-west corner) × 25, height above ground × 100, crown radius × 100, 1 for evergreen.
-  // Each tree is a trunk and a crown: a cone for an evergreen, a rounded crown for a hardwood, coloured from the summer photo over it. Trees are grouped in
-  // 60 m squares; the squares around the camera are drawn, and the lidar canopy sheet is cut away over the same circle so the two never overlap.
-  let trunks = null, vegCol = null; const TRUNK_CH = 60, TREE_NEAR = 210, cutU = { cam: { value: new THREE.Vector2() }, r: { value: 0 } };
+  // ---- single trees near the camera, each built straight from its own cells of the 2023 canopy height model (35 cm) ----
+  // crowns.py split the canopy into one crown per tree top and wrote tiles/k_c_r.png on the 35 cm tile grid: red is the canopy
+  // height in 0.2 m steps, green and the low 4 bits of blue number the crown within the tile, and blue + 128 marks an evergreen
+  // (from the VCGI 2022 tree canopy layer, coniferous or deciduous, by majority over the crown; the few crowns it leaves
+  // unclassed go by their colour in the leaf-off and fall photos). Each crown's top is its canopy cells above its underside, as they are; its sides
+  // drop from the crown's outline to a bowl-shaped underside that closes it. The lidar sees only the top, so the underside is not
+  // measured: under the top it sits at 30 % of the tree's height for an evergreen and 50 % for a deciduous tree, and
+  // it rises toward the outline. The colour is the summer photo over each cell, a little cooler on evergreens.
+  // Crowns whose middle lies within TREE_NEAR of the camera are built (every second cell beyond TREE_FULL); the canopy sheet is cut away over the same circle.
+  let crownTiles = null, vegCol = null; const TREE_NEAR = 200, TREE_FULL = 110, cutU = { cam: { value: new THREE.Vector2() }, r: { value: 0 } };
+  let crownMat = null, trunkGeo = null, barks = null, crownBusy = false, lastBuild = null;
   async function loadTrunks() {
-    if (trunks) return; trunks = [];
-    const a = new Uint16Array(await (await get("trees.bin")).arrayBuffer()), n = a.length / 5, cw = Math.ceil(W / TRUNK_CH), buckets = new Map();
-    for (let q = 0; q < n; q++) { const o = q * 5, x = a[o] / 25, nn = Hm - a[o + 1] / 25, key = (((nn / TRUNK_CH) | 0) * cw + ((x / TRUNK_CH) | 0)) * 2 + a[o + 4];
-      if (!buckets.has(key)) buckets.set(key, []); buckets.get(key).push([x, nn, a[o + 2] / 100, a[o + 3] / 100, (q * 2654435761 >>> 0) / 4294967296]); }
-    const trunkGeo = new THREE.CylinderGeometry(0.6, 1, 1, 6, 1, true); trunkGeo.translate(0, 0.5, 0);
-    // crowns: smooth, a little lumpy, and darker underneath (vertex shade times the tree's own colour)
-    function shadeUp(g, lo, hi) { const p = g.attributes.position, c = new Float32Array(p.count * 3);
-      for (let q = 0; q < p.count; q++) { const v = lo + (hi - lo) * Math.min(1, Math.max(0, p.getY(q))); c[q * 3] = c[q * 3 + 1] = c[q * 3 + 2] = v; }
-      g.setAttribute("color", new THREE.BufferAttribute(c, 3)); }
-    const cone = new THREE.ConeGeometry(1, 1, 10, 4); cone.translate(0, 0.5, 0);  // evergreen crown, base at 0, tip at 1
-    { const p = cone.attributes.position; for (let q = 0; q < p.count; q++) { const y = p.getY(q), k = 1 + 0.18 * Math.sin(y * 4 * Math.PI) ** 2 * (1 - y);  // soft tiers of branches
-        p.setX(q, p.getX(q) * k); p.setZ(q, p.getZ(q) * k); } cone.computeVertexNormals(); shadeUp(cone, 0.55, 1.05); }
-    const ball = new THREE.SphereGeometry(1, 14, 9); ball.translate(0, 1, 0); ball.scale(1, 0.5, 1);  // hardwood crown, bottom at 0, top at 1
-    { const p = ball.attributes.position, d = new THREE.Vector3();
-      for (let q = 0; q < p.count; q++) { d.set(p.getX(q), p.getY(q) * 2 - 1, p.getZ(q)).normalize();
-        const k = 1 + 0.11 * Math.sin(d.x * 5.1 + 1.3) * Math.sin(d.z * 4.7) + 0.07 * Math.sin(d.y * 6.3 + d.x * 3);  // lumps of foliage
-        p.setX(q, p.getX(q) * k); p.setZ(q, p.getZ(q) * k); p.setY(q, 0.5 + (p.getY(q) - 0.5) * k); }
-      ball.computeVertexNormals(); shadeUp(ball, 0.6, 1.08); }
+    if (crownTiles) return; crownTiles = new Map();
+    crownMat = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, side: THREE.DoubleSide });
+    trunkGeo = new THREE.CylinderGeometry(0.6, 1, 1, 6, 1, true); trunkGeo.translate(0, 0.5, 0);
     const lin = h => new THREE.Color(h).convertSRGBToLinear();
-    const barks = [new THREE.MeshLambertMaterial({ color: lin(0x5a534a) }), new THREE.MeshLambertMaterial({ color: lin(0x3f3227) })];  // hardwood grey bark, evergreen brown bark
-    const leaf = new THREE.MeshLambertMaterial({ transparent: true, vertexColors: true });
-    for (const [key, list] of buckets) { const ev = key & 1;
-      const t = new THREE.InstancedMesh(trunkGeo, barks[ev], list.length), c = new THREE.InstancedMesh(ev ? cone : ball, leaf, list.length);
-      let cx = 0, cn = 0; for (const [x, nn] of list) { cx += x; cn += nn; }
-      const col = new THREE.Color();
-      list.forEach(([x, nn, h, r, rnd], q) => {  // crown colour: the summer photo at the tree, a touch darker for evergreens, varied a little per tree
-        if (vegCol) { const i = Math.min(vegCol.w - 1, (x / vegCol.B) | 0), j = Math.min(vegCol.h - 1, (nn / vegCol.B) | 0), k = (j * vegCol.w + i) * 4;
-          col.setRGB(vegCol.cd[k] / 255, vegCol.cd[k + 1] / 255, vegCol.cd[k + 2] / 255); } else col.setRGB(0.33, 0.4, 0.26);
-        col.multiplyScalar((ev ? 0.9 : 1) * (0.9 + 0.2 * rnd)).convertSRGBToLinear(); c.setColorAt(q, col); });
-      for (const m of [t, c]) { m.visible = false; m.frustumCulled = false; m.userData = { list, ev, crown: m === c, cx: cx / list.length, cn: cn / list.length }; scene.add(m); trunks.push(m); }
-    }
-    trunkHeights(); trunkLook();
+    barks = [new THREE.MeshLambertMaterial({ color: lin(0x5a534a) }), new THREE.MeshLambertMaterial({ color: lin(0x3f3227) })];  // deciduous grey bark, evergreen brown bark
+    trunkLook();
   }
-  function trunkHeights() {
-    if (!trunks || !trunks.length) return; const e = state.exag, M = new THREE.Matrix4(), Q = new THREE.Quaternion(), S = new THREE.Vector3(), T = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
-    for (const m of trunks) { const { list, ev, crown } = m.userData;
-      list.forEach(([x, nn, h, r, rnd], q) => { const g = gAt(x, nn) * e;
-        // an evergreen's cone starts a fifth of the way up; a hardwood's crown fills the top 60 % of the tree
-        if (crown) { const b = ev ? h * 0.2 : h * 0.4, rr = ev ? r * 0.85 : r; S.set(rr, h - b, rr); T.set(x - W / 2, g + b, nn - Hm / 2); Q.setFromAxisAngle(up, rnd * 6.283); }
-        else { const rr = Math.min(0.35, 0.07 + 0.011 * h); S.set(rr, h * 0.85, rr); T.set(x - W / 2, g, nn - Hm / 2); Q.identity(); }
-        M.compose(T, Q, S); m.setMatrixAt(q, M); });
-      m.instanceMatrix.needsUpdate = true; }
+  async function crownTile(c, r) {  // one tile's crowns: heights, crown numbers, colours, and each crown's top, middle and type
+    const key = c + "_" + r; if (crownTiles.has(key)) return crownTiles.get(key);
+    const p = (async () => {
+      const [kb, ub] = await Promise.all([get(`tiles/k_${c}_${r}.png`), get(`tiles/u_${c}_${r}.jpg`)]);
+      const k = await pixels(kb), u = await pixels(ub), N = TP, n = N * N, H = new Float32Array(n), ID = new Uint16Array(n);
+      let most = 0; for (let q = 0; q < n; q++) { const R_ = k.d[q * 4]; if (!R_) continue; H[q] = R_ * 0.2; ID[q] = k.d[q * 4 + 1] | ((k.d[q * 4 + 2] & 15) << 8); if (ID[q] > most) most = ID[q]; }
+      const hmax = new Float32Array(most + 1), top = new Int32Array(most + 1).fill(-1), ev = new Uint8Array(most + 1), si = new Float64Array(most + 1), sj = new Float64Array(most + 1), cnt = new Uint32Array(most + 1);
+      for (let q = 0; q < n; q++) { const id = ID[q]; if (!id) continue; if (H[q] > hmax[id]) { hmax[id] = H[q]; top[id] = q; } ev[id] = k.d[q * 4 + 2] >> 7; si[id] += q % N; sj[id] += (q / N) | 0; cnt[id]++; }
+      const mid = []; for (let id = 1; id <= most; id++) mid[id] = cnt[id] ? [si[id] / cnt[id], sj[id] / cnt[id]] : [0, 0];
+      const reach = new Float32Array(most + 1);  // each crown's furthest cell from its top, in cells
+      for (let q = 0; q < n; q++) { const id = ID[q]; if (!id) continue; const t = top[id], d = Math.hypot(q % N - t % N, ((q / N) | 0) - ((t / N) | 0)); if (d > reach[id]) reach[id] = d; }
+      return { c, r, N, H, ID, col: u.d, hmax, top, ev, mid, reach, most, parts: null };
+    })();
+    crownTiles.set(key, p); p.catch(() => crownTiles.delete(key)); return p;
+  }
+  function buildCrowns(T, cx, cn, R) {  // the crowns of tile T whose middle is within R of (cx, cn) in map metres
+    // crowns within TREE_FULL of the camera, and small crowns, use every 35 cm cell; further crowns use every second cell (70 cm)
+    const { N, H, ID, col, hmax, ev, mid, top, reach } = T, x0 = T.c * TM, n0 = T.r * TM, e = state.exag;
+    const want = new Uint8Array(T.most + 1); let any = false;
+    for (let id = 1; id <= T.most; id++) { const [i, j] = mid[id]; const dd = Math.hypot(x0 + (i + 0.5) * CELL - cx, n0 + (j + 0.5) * CELL - cn); if (dd < R) { want[id] = dd < TREE_FULL || reach[id] < 7 ? 1 : 2; any = true; } }
+    if (!any) return null;
+    const vid = new Int32Array(N * N).fill(-1), pos = [], colr = [], idx = [], c3 = new THREE.Color(); let nv = 0;
+    const base = id => hmax[id] * (ev[id] ? 0.3 : 0.5);
+    // two vertices a cell: its top, and the underside below it. The underside is a shallow bowl: at the crown's base under the
+    // top, rising toward the outline so the crown thins to its edge, the way a real crown's lower branches spread and lift
+    // a crown is its cells that stand above its own underside; lower cells between crowns are gaps and undergrowth
+    for (let q = 0; q < N * N; q++) { const id = ID[q]; if (!id || !want[id] || H[q] < base(id)) continue;
+      const i = q % N, j = (q / N) | 0; if (want[id] === 2 && (i & 1 || j & 1)) continue; const x = x0 + (i + 0.5) * CELL, nn = n0 + (j + 0.5) * CELL, g = gAt(x, nn) * e, h = H[q], t = top[id], d = Math.min(1, Math.hypot(i - t % N, j - ((t / N) | 0)) / Math.max(1, reach[id])), b0 = base(id) - 0.06 * hmax[id], b = b0 + (h - b0) * 0.8 * d * d;
+      vid[q] = nv; pos.push(x - W / 2, g + h, nn - Hm / 2, x - W / 2, g + b, nn - Hm / 2);
+      c3.setRGB(col[q * 4] / 255, col[q * 4 + 1] / 255, col[q * 4 + 2] / 255);
+      if (ev[id]) { c3.r *= 0.86; c3.g *= 0.95; c3.b *= 0.95; }
+      c3.convertSRGBToLinear(); colr.push(c3.r, c3.g, c3.b, c3.r * 0.4, c3.g * 0.4, c3.b * 0.4); nv += 2; }
+    // the top: a triangle wherever three of a 2 × 2 block of cells are one crown; the underside the same, facing down
+    const edges = new Set(), edge = (a, b) => edges.add(a * 4194304 + b);  // directed edges of the top, each triangle wound facing up
+    const tri = (a, b, c) => { idx.push(a, b, c, b + 1, a + 1, c + 1); edge(a, b); edge(b, c); edge(c, a); };
+    for (const sp of [1, 2]) for (let j = 0; j < N - sp; j += sp) for (let i = 0; i < N - sp; i += sp) {
+      const q = j * N + i, qb = q + sp, qc = q + N * sp, qd = qc + sp, A = vid[q], Bv = vid[qb], Cv = vid[qc], D = vid[qd];
+      const same = (u_, v_) => vid[u_] >= 0 && vid[v_] >= 0 && ID[u_] === ID[v_] && want[ID[u_]] === sp;
+      const a = A >= 0, b = Bv >= 0, c = Cv >= 0, d = D >= 0;
+      if (a && b && c && d && same(q, qb) && same(q, qc) && same(q, qd)) { tri(A, Cv, Bv); tri(Bv, Cv, D); continue; }
+      if (same(q, qb) && same(q, qc)) tri(A, Cv, Bv);
+      else if (same(qb, qc) && same(qb, qd)) tri(Bv, Cv, D);
+      else if (same(q, qb) && same(q, qd)) tri(A, D, Bv);
+      else if (same(q, qc) && same(q, qd)) tri(A, Cv, D);
+    }
+    // the sides: every outline edge of a top (one no other triangle shares) drops to the underside, wound facing out
+    for (const k_ of edges) { const a = Math.floor(k_ / 4194304), b = k_ % 4194304; if (edges.has(b * 4194304 + a)) continue; idx.push(b, a, a + 1, b, a + 1, b + 1); }
+    const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute("color", new THREE.Float32BufferAttribute(colr, 3));
+    geo.setIndex(nv > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1)); geo.computeVertexNormals(); geo.computeBoundingSphere();
+    const parts = [new THREE.Mesh(geo, crownMat)], M = new THREE.Matrix4(), tr = [[], []];
+    for (let id = 1; id <= T.most; id++) if (want[id] && top[id] >= 0) tr[ev[id]].push(id);
+    tr.forEach((L, k_) => { if (!L.length) return; const m = new THREE.InstancedMesh(trunkGeo, barks[k_], L.length);
+      L.forEach((id, q) => { const t = top[id], x = x0 + (t % N + 0.5) * CELL, nn = n0 + (((t / N) | 0) + 0.5) * CELL, h = hmax[id], b = base(id), rr = Math.min(0.35, 0.07 + 0.011 * h);
+        M.makeScale(rr, b + (h - b) * 0.3, rr); M.setPosition(x - W / 2, gAt(x, nn) * e, nn - Hm / 2); m.setMatrixAt(q, M); });
+      m.instanceMatrix.needsUpdate = true; m.frustumCulled = false; parts.push(m); });
+    return parts;
+  }
+  function dropCrowns(T) { if (!T.parts) return; for (const p of T.parts) { scene.remove(p); if (p.isInstancedMesh) p.dispose(); else p.geometry.dispose(); } T.parts = null; }
+  function trunkHeights() { lastBuild = null; trunkLook(); }  // hills stretched: rebuild on the new ground
+  async function rebuildCrowns(cx, cn, R) {
+    crownBusy = true;
+    try {
+      const need = []; for (const t of TL.tiles) { const dx = Math.max(0, Math.abs(cx - (t.c + 0.5) * TM) - TM / 2), dz = Math.max(0, Math.abs(cn - (t.r + 0.5) * TM) - TM / 2); if (Math.hypot(dx, dz) < R + 15) need.push(t); }
+      const tiles_ = (await Promise.all(need.map(t => crownTile(t.c, t.r).catch(() => null)))).filter(Boolean);
+      for (const [, p] of crownTiles) { const T = await p.catch(() => null); if (T && !tiles_.includes(T)) dropCrowns(T); }
+      for (const T of tiles_) { const parts = buildCrowns(T, cx, cn, R); dropCrowns(T); T.parts = parts; if (parts) for (const p_ of parts) scene.add(p_); }
+      if (crownTiles.size > 12) for (const [k_, p] of crownTiles) { const T = await p.catch(() => null); if (!T || !T.parts) crownTiles.delete(k_); if (crownTiles.size <= 9) break; }
+      lastBuild = { cx, cn, R, e: state.exag }; cutU.r.value = R; cutU.cam.value.set(cx - W / 2, cn - Hm / 2); dirty = true;
+    } finally { crownBusy = false; }
   }
   function trunkLook() {  // called with the level-of-detail check, four times a second
     const cp = camera.position, on = veg && state.treeOp > 0, alt = cp.y - gAt(cp.x + W / 2, cp.z + Hm / 2) * state.exag;
-    const R = on && trunks && trunks.length && alt < TREE_NEAR ? Math.sqrt(TREE_NEAR * TREE_NEAR - alt * alt) : 0;  // the circle on the ground within TREE_NEAR of the camera
-    if (cutU.r.value !== R || cutU.cam.value.x !== cp.x || cutU.cam.value.y !== cp.z) { cutU.r.value = R; cutU.cam.value.set(cp.x, cp.z); dirty = true; }
-    if (!trunks) return;
-    for (const m of trunks) { const u = m.userData, v = R > 0 && Math.hypot(cp.x - (u.cx - W / 2), cp.z - (u.cn - Hm / 2)) < R + TRUNK_CH * 0.75;
-      if (u.crown) { m.material.opacity = state.treeOp; m.material.depthWrite = state.treeOp > 0.97; }
-      if (m.visible !== v) { m.visible = v; dirty = true; } }
+    const R = on && crownTiles && alt < TREE_NEAR ? Math.sqrt(TREE_NEAR * TREE_NEAR - alt * alt) : 0;  // the circle on the ground within TREE_NEAR of the camera
+    if (crownMat) { crownMat.opacity = state.treeOp; crownMat.depthWrite = state.treeOp > 0.97; }
+    if (!crownTiles) return;
+    if (R < 20) { if (lastBuild || cutU.r.value) { for (const [, p] of crownTiles) p.then(dropCrowns, () => {}); lastBuild = null; cutU.r.value = 0; dirty = true; } return; }
+    const cx = cp.x + W / 2, cn = cp.z + Hm / 2;
+    if (!crownBusy && (!lastBuild || Math.hypot(cx - lastBuild.cx, cn - lastBuild.cn) > 25 || Math.abs(R - lastBuild.R) > 25 || lastBuild.e !== state.exag)) rebuildCrowns(cx, cn, R);
   }
   function vegLook() {
     trunkLook();
