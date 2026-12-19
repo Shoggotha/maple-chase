@@ -44,7 +44,7 @@ async function main() {
   const map = JSON.parse(await mapBlob.text()), extra = JSON.parse(await layBlob.text()), TL = JSON.parse(await tilesBlob.text()), buildings = JSON.parse(await bldBlob.text());
   const img = await createImageBitmap(imgBlob);
   const glb = f => fetch(f, { cache: "no-cache" }).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null);
-  const houseGlb = glb("house.glb?v=2"), yardGlb = glb("yard.glb"), barnGlb = glb("barn.glb"), cabinGlb = glb("cabin.glb");
+  const houseGlb = glb("house.glb?v=3"), yardGlb = glb("yard.glb"), barnGlb = glb("barn.glb"), cabinGlb = glb("cabin.glb");
   // ground picture: the lidar shading, the NAIP summer photo (10 August 2025, 30 cm), the NAIP fall photo (6 November 2021, 60 cm)
   // or the 2024 leaf-off photo (30 cm, flown in early spring before the leaves), all cut to the same 35 cm tiles
   const GROUND = { lidar: ["lidar.jpg", "t"], w: ["photo_w.jpg", "w"], s: ["photo_s.jpg", "s"], u: ["photo_u.jpg", "u"] }, whole = { lidar: img };
