@@ -10,7 +10,7 @@ const PLACES = [];
 // settings: a first visit starts from these defaults (summer photo, every trail, the property line, no place names, hills
 // stretched 1.5×, trees off). Every change after that is saved in this browser and comes back on the next visit.
 const DEFAULTS = { ground: "u", exag: 1.5, treeOp: 0, trailOff: {},
-  layers: { trails: true, possible: true, walls: false, streams: false, property: true, contours: false, pins: false, buildings: true } };
+  layers: { trails: true, possible: true, walls: false, streams: false, property: true, contours: false, pins: false, mine: true, buildings: true } };
 let saved = {}; try { saved = JSON.parse(localStorage.getItem("mc-settings") || "{}") || {}; } catch (e) {}
 try { for (const k of ["mc-layers", "mc-trails", "mc-open", "mc-ground"]) localStorage.removeItem(k); } catch (e) {}
 const trailOff = { ...DEFAULTS.trailOff, ...(saved.trailOff || {}) };
@@ -553,7 +553,7 @@ async function main() {
     const t = w3(pl.x, pl.y, pl.name.includes("foundation") ? 0.5 : 2), d = camera.position.clone().sub(t); d.y = 0;
     if (d.length() < 1) d.set(1, 0, 1); d.setLength(pl.dist); const to = t.clone().add(d); to.y = t.y + pl.up; fly(to, t, 1000);
   }
-  const pinGroup = new THREE.Group(); scene.add(pinGroup);
+  const pinGroup = new THREE.Group(), mineGroup = new THREE.Group(); scene.add(pinGroup, mineGroup); mineGroup.visible = state.layers.mine;  // the map's own place names, and the pins people drop
   for (const pl of PLACES) {
     const c = document.createElement("canvas"), g = c.getContext("2d"), f = 30; g.font = `600 ${f}px Figtree, system-ui, sans-serif`;
     const tw = Math.ceil(g.measureText(pl.name).width) + 28; c.width = tw; c.height = 84;
@@ -565,7 +565,8 @@ async function main() {
     sp.center.set(0.5, 22 / 84); sp.userData = { pl, w: tw, h: 84 }; sp.renderOrder = 10; pinGroup.add(sp);
   }
   function pinLayout() { const k = 0.42 / Math.max(500, el.clientHeight);
-    for (const sp of pinGroup.children) { const { pl, w, h } = sp.userData; sp.position.copy(w3(pl.x, pl.y, pl.ring ? 2 : 4)); sp.scale.set(w * k, h * k, 1); } }
+    for (const sp of pinGroup.children) { const { pl, w, h } = sp.userData; sp.position.copy(w3(pl.x, pl.y, pl.ring ? 2 : 4)); sp.scale.set(w * k, h * k, 1); }
+    for (const sp of mineGroup.children) { const { pin, w, h } = sp.userData; sp.position.copy(w3(pin.x, pin.y, 0.3)); sp.scale.set(w * k, h * k, 1); } }
   pinGroup.visible = state.layers.pins; repaint();
 
   // ---- touch, mouse and keys ----
@@ -615,12 +616,14 @@ async function main() {
     if (tapStart && Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) < 12 && performance.now() - tapStart.t < 300) {
       const now = performance.now(), cx = e.clientX, cy = e.clientY; clearTimeout(tapTimer);
       if (e.pointerType !== "mouse" && now - lastTap < 350) { flyTo(cx, cy); lastTap = 0; }
-      else { lastTap = now; tapTimer = setTimeout(() => trailName(cx, cy), 360); } }
+      else { lastTap = now; tapTimer = setTimeout(() => tapped(cx, cy), 360); } }
     tapStart = null; };
   el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
   el.addEventListener("dblclick", e => { clearTimeout(tapTimer); flyTo(e.clientX, e.clientY); });
   // a single tap on a trail shows its name for a moment
   let tapTimer = 0, toastTimer = 0;
+  function tapped(cx, cy) { if (placing) { const h = hitAt(...ndc(cx, cy)); if (h) placeAt(h.point.x + W / 2, Hm - (h.point.z + Hm / 2)); return; }
+    const p = pinUnder(cx, cy); if (p) readPin(p); else trailName(cx, cy); }
   function trailName(cx, cy) { const h = hitAt(...ndc(cx, cy)); if (!h) return;
     const x = h.point.x + W / 2, y = Hm - (h.point.z + Hm / 2), tol = Math.max(4, h.point.distanceTo(camera.position) * 0.04);
     let best = null, bd = tol;
@@ -628,13 +631,13 @@ async function main() {
       if (isPossible(t) ? !state.layers.possible : (trailOff[t.name] || (t.name.includes("+") && t.name.split(" + ").every(n => trailOff[n])))) continue;
       const p = t.pts; for (let q = 1; q < p.length; q++) { const [ax, ay] = p[q - 1], [bx, by] = p[q], dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy || 1;
         const f = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2)), d = Math.hypot(ax + f * dx - x, ay + f * dy - y); if (d < bd) { bd = d; best = t.name; } } }
-    if (!best) return; const tt = $("toast"); tt.textContent = best === "possible trail" ? "Possible trail" : best.replace(" + ", " and ");
+    if (!best) return; const tt = $("toast"); tt.textContent = best === "possible trail" ? "Possible trail" : best.split(" + ").map((n, q) => names[n] || (q ? nameOf(n).toLowerCase() : nameOf(n))).join(" and ") + (best.split(" + ").some(n => names[n]) ? "" : ", not named yet"); tt.style.width = "";
     tt.style.left = cx + "px"; tt.style.top = cy + "px"; tt.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { tt.hidden = true; }, 2200); }
   el.addEventListener("wheel", e => { e.preventDefault(); anim = null; busy();
     const h = hitAt(...ndc(e.clientX, e.clientY)), t = h ? h.point : onPlane(e.clientX, e.clientY, camera.position.y - Math.max(20, aboveGround()));
     const dy = e.deltaMode === 1 ? e.deltaY * 30 : e.deltaY; if (t) zoomToward(t, Math.exp(Math.max(-0.5, Math.min(0.5, dy * 0.0015)))); }, { passive: false });
   const keys = new Set();
-  addEventListener("keydown", e => { if (e.target.closest && e.target.closest("input")) return; keys.add(e.key.toLowerCase()); });
+  addEventListener("keydown", e => { if (e.target.closest && e.target.closest("input, textarea")) return; keys.add(e.key.toLowerCase()); });
   addEventListener("keyup", e => keys.delete(e.key.toLowerCase())); addEventListener("blur", () => keys.clear());
   function keyMove(dt) { if (!keys.size) return; anim = null; busy(); const s = Math.max(8, aboveGround()) * 1.2 * dt, h = k => keys.has(k) ? 1 : 0;
     move((h("w") + h("arrowup") - h("s") - h("arrowdown")) * s, (h("d") + h("arrowright") - h("a") - h("arrowleft")) * s, (h("e") - h("q")) * s); }
@@ -660,22 +663,26 @@ async function main() {
     tray(on && name === "map" ? "trails" : null); $("orbit").style.visibility = on ? "hidden" : "";  // out of the way of an open tray
   }
   function closeAll() { show(null, false); }
-  $("dock").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { show(b.dataset.open, strips[b.dataset.open].hidden); closeHelp(); } });
+  $("dock").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { show(b.dataset.open, strips[b.dataset.open].hidden); closeHelp(); stopPlacing(); } });
 
   const TRAILS = [...new Set(L.trails.map(t => t.name))].filter(n => !/driveway|\+/i.test(n) && n !== "possible trail");
+  // the trails start without names, like the blank lines on the printed key; until one is written in, a trail goes by its colour
+  let names = {}; try { const o = JSON.parse(localStorage.getItem("mc-names") || "{}"); for (const n of TRAILS) if (typeof o[n] === "string" && o[n]) names[n] = o[n]; } catch (err) {}
+  const COLOUR = { "Longloop": "pink", "Deepwoods Fork": "yellow", "Old Highway": "purple", "South Loop": "orange", "Middle Trail": "blue", "Woodhill Moguls": "green" };
+  const nameOf = n => names[n] || (COLOUR[n] ? COLOUR[n][0].toUpperCase() + COLOUR[n].slice(1) + " trail" : "Trail");
   const dashSw = (c, on, off) => `repeating-linear-gradient(90deg,${c} 0 ${on}px,transparent ${on}px ${on + off}px)`;
 
   // Map: the ground picture. Features: five icons. Trees and shrubs share one, with a slider each. Trails opens the
-  // legend, where a tap turns a trail on or off and the button beside it walks the camera along it; lines opens six toggles.
+  // legend, where a tap turns a trail on or off and the button beside it walks the camera along it; lines opens seven toggles.
   const GNAMES = [["lidar", "Lidar", "g_lidar.jpg"], ["u", "Summer", "g_u.jpg"], ["s", "Fall", "g_s.jpg"], ["w", "Winter", "g_w.jpg"]];
   const LINES = [["property", "Property line", "rgba(150,30,30,.6)"], ["walls", "Stone walls", dashSw("rgba(240,236,226,.85)", 4, 4)], ["streams", "Streams", "rgb(30,95,185)"],
-    ["contours", "Contours", "#6e4623"], ["pins", "Place names", "#ffb400"], ["buildings", "Building models", "#f1dd8f"]];
+    ["contours", "Contours", "#6e4623"], ["pins", "Place names", "#eef0ee"], ["mine", "My pins", "#ffb400"], ["buildings", "Building models", "#f1dd8f"]];
   const ICON = { veg: '<path d="M9 3 4 11h2.5l-3.5 5.5h12L11.5 11H14z"/><path d="M9 16.5V21"/><path d="M15 21c-.5-3 1-4.5 2.800-4.5S21.5 18 21 21z"/><path d="M3 21h18"/>', trails: '<path d="M4 20c3-4 1-8 5-10s7 0 11-6"/><circle cx="4" cy="20" r="1.5"/>', lines: '<path d="M3 17l5-5 4 3 9-9"/><path d="M3 21h18"/>',
     hills: '<path d="M2 19l6-9 4 5 3-4 7 8z"/>', height: '<path d="M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4"/>' };
   const LABEL = { trails: "Trails", lines: "Lines, names and buildings", veg: "Trees and shrubs", hills: "Hills stretched", height: "Height above ground" };
   const slider = (id, label, min, max, step) => `<label class="sl"><span>${label}</span><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" aria-label="${label}"><b id="${id}V"></b></label>`;
   const TRAY = {
-    trails: `<div class="stack">` + TRAILS.map(n => `<div class="row"><button class="tog" data-t="${n}" aria-pressed="${!trailOff[n]}"><i class="sw" style="background:${col(n)}"></i>${n}</button><button class="goo" data-walk="${n}" aria-label="Walk ${n}"><svg viewBox="0 0 24 24"><circle cx="13" cy="4" r="1.8"/><path d="M12.5 8l-1 6 3 3 1 5M11.5 14l-2 4-3 3M12.5 8l-4 2-1 3.5M12.5 8l2.5 3.5 3.5 1"/></svg></button></div>`).join("") +
+    trails: `<div class="stack">` + TRAILS.map(n => `<div class="row"><button class="tog" data-t="${n}" aria-pressed="${!trailOff[n]}"><i class="sw" style="background:${col(n)}"></i><span class="nm"></span></button><button class="goo" data-name="${n}"><svg viewBox="0 0 24 24"><path d="M4 20l1-4.5L16 4.5l3.5 3.5L8.5 19z"/><path d="M13.5 7l3.5 3.5"/></svg></button><button class="goo" data-walk="${n}"><svg viewBox="0 0 24 24"><circle cx="13" cy="4" r="1.8"/><path d="M12.5 8l-1 6 3 3 1 5M11.5 14l-2 4-3 3M12.5 8l-4 2-1 3.5M12.5 8l2.5 3.5 3.5 1"/></svg></button></div>`).join("") +
       `<button class="tog" data-k="possible" aria-pressed="${state.layers.possible}"><i class="sw" style="background:${dashSw("rgb(214,182,255)", 3, 4)}"></i>Possible trail</button></div>`,
     lines: `<div class="stack">` + LINES.map(([k, t, c]) => `<button class="tog" data-k="${k}" aria-pressed="${state.layers[k]}"><i class="sw" style="background:${c}"></i>${t}</button>`).join("") + `</div>`,
     veg: slider("tr", "Trees", 0, 100, 5) + slider("sc", "Shrubs", 0, 100, 5), hills: slider("ex", "Hills", 1, 3, 0.25), height: slider("alt", "Height", 0.3, 3.5, 0.01) };
@@ -688,7 +695,8 @@ async function main() {
   $("map").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return;
     if (b.dataset.tray) { tray(b.getAttribute("aria-expanded") === "true" ? null : b.dataset.tray); return; }
     if (b.dataset.k) { const k = b.dataset.k; state.layers[k] = !state.layers[k]; b.setAttribute("aria-pressed", state.layers[k]);
-      if (k === "pins") pinGroup.visible = state.layers.pins; else if (k === "buildings") bldGroup.visible = state.layers.buildings; else repaint(); saveSettings(); return; }
+      if (k === "pins") pinGroup.visible = state.layers.pins; else if (k === "mine") mineGroup.visible = state.layers.mine; else if (k === "buildings") bldGroup.visible = state.layers.buildings; else repaint(); saveSettings(); return; }
+    if (b.dataset.name) { openName(b.dataset.name); return; }
     if (b.dataset.walk) { closeAll(); startWalk(b.dataset.walk); return; }
     if (b.dataset.t) { trailOff[b.dataset.t] = !trailOff[b.dataset.t]; b.setAttribute("aria-pressed", !trailOff[b.dataset.t]); saveSettings(); repaint(); } });
   $("ground").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return;
@@ -747,9 +755,11 @@ async function main() {
   ].filter(Boolean);
   const RANK = n => { const i = ["House", "Barn", "Cabin", "Old foundation"].indexOf(n); return i < 0 ? 9 : i; };
   const OBJ = PLACES.slice().sort((a, b) => RANK(a.name) - RANK(b.name));
-  $("places").innerHTML = VIEWS.map((v, i) => `<button class="card" data-v="${i}">${v.name.replace(/^From the (.)/, (m, c) => c.toUpperCase())}</button>`).join("") +
+  $("places").innerHTML = `<button class="card add">＋ Drop a pin</button>` + VIEWS.map((v, i) => `<button class="card" data-v="${i}">${v.name.replace(/^From the (.)/, (m, c) => c.toUpperCase())}</button>`).join("") +
     OBJ.map((p, i) => `<button class="card" data-o="${i}">${p.name}</button>`).join("");
   $("places").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; closeAll(); stopOrbit();
+    if (b.classList.contains("add")) { startPlacing(null); return; }
+    if (b.dataset.pin) { const p = mine.find(q => q.id === b.dataset.pin); goPin(p); return; }
     let o; if (b.dataset.v) o = VIEWS[+b.dataset.v].go(); else { const pl = OBJ[+b.dataset.o]; goPlace(pl); o = { around: w3(pl.x, pl.y, pl.ring ? 0.5 : 3), what: pl.name.replace(/^Old/, "the old").replace(/^(House|Barn|Cabin)$/, s => "the " + s.toLowerCase()) }; }
     offerOrbit(o); });
 
@@ -770,6 +780,73 @@ async function main() {
       if (now - s > dur) { anim = null; orbiting = false; offerOrbit(o); } };
   });
 
+  // ---- names for the trails, and pins with a note and a photo. Both are kept on this device only (names in local storage,
+  // pins in the browser's database, which has room for photos). "Reset to defaults" leaves them alone.
+  const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1), android = /Android/.test(navigator.userAgent);
+  const installed = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  const esc = t => String(t).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+  function nameRows() { for (const b of $("map").querySelectorAll("[data-t]")) { const n = b.dataset.t, s = b.querySelector(".nm"), row = b.parentNode; s.textContent = names[n] || ""; s.classList.toggle("blank", !names[n]);
+    b.setAttribute("aria-label", nameOf(n)); row.querySelector("[data-name]").setAttribute("aria-label", `Name the ${COLOUR[n] || ""} trail`); row.querySelector("[data-walk]").setAttribute("aria-label", "Walk " + nameOf(n)); } }
+  nameRows();
+  // iPhones clear what a page saved after a week without a visit, unless it's on the home screen
+  const keepNote = () => iOS && !installed() ? `<p class="lab">On an iPhone, save this map to the home screen first (under ?) and write there. Safari can clear what's saved here if you don't visit for a week.</p>` : "";
+  const kept = () => { try { navigator.storage.persist().catch(() => {}); } catch (err) {} };
+  let editing = null, draft = null;
+  function openEdit(html, save, cancel) { if (editing) editing.cancel(); closeAll(); closeHelp(); offerOrbit(null); $("edit").innerHTML = html + keepNote() + `<div class="acts"><button type="button" data-e="no">Cancel</button><button class="yes">Save</button></div>`; $("edit").hidden = false; editing = { save, cancel: cancel || (() => {}) }; }
+  function closeEdit() { if (document.activeElement) document.activeElement.blur(); $("edit").hidden = true; $("edit").innerHTML = ""; editing = null; scrollTo(0, 0); }
+  $("edit").addEventListener("submit", async e => { e.preventDefault(); const w = editing; if (!w || w.busy) return; w.busy = true; let ok = false; try { ok = await w.save(); } catch (err) { say("This browser wouldn't save that. Private browsing or a full phone can cause it."); } w.busy = false; if (ok && editing === w) closeEdit(); });
+  $("edit").addEventListener("click", e => { const b = e.target.closest("[data-e]"); if (!b || !editing) return; if (b.dataset.e === "no") { const w = editing; closeEdit(); w.cancel(); } });
+  function openName(n) { openEdit(`<h2><i class="sw" style="background:${col(n)}"></i>Name this trail</h2><input type="text" id="nameIn" maxlength="32" enterkeyhint="done" placeholder="Write a name" aria-label="Trail name" value="${esc(names[n] || "")}">`, () => {
+      const v = $("nameIn").value.trim(), was = names[n]; if (v) names[n] = v; else delete names[n];
+      try { localStorage.setItem("mc-names", JSON.stringify(names)); } catch (err) { if (was) names[n] = was; else delete names[n]; throw err; }
+      nameRows(); kept(); show("map", true); return true; }, () => show("map", true)); $("nameIn").focus(); }
+
+  const pinDB = new Promise((yes, no) => { const r = indexedDB.open("maple-chase", 1); r.onupgradeneeded = () => r.result.createObjectStore("pins", { keyPath: "id" }); r.onsuccess = () => yes(r.result); r.onerror = () => no(r.error); }); pinDB.catch(() => {});
+  const pinStore = async (mode, f) => { const db = await pinDB; return new Promise((yes, no) => { const t = db.transaction("pins", mode), r = f(t.objectStore("pins")); t.oncomplete = () => yes(r.result); t.onerror = t.onabort = () => no(t.error); }); };
+  let mine = []; const v3 = new THREE.Vector3();
+  function mineSprite(c, pin, cy) { const tex = new THREE.CanvasTexture(c); tex.encoding = THREE.sRGBEncoding; tex.minFilter = THREE.LinearFilter; const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, sizeAttenuation: false, transparent: true }));
+    sp.center.set(0.5, cy); sp.userData = { pin, w: c.width, h: c.height, label: cy < 0 }; sp.renderOrder = cy < 0 ? 14 : 13; mineGroup.add(sp); }
+  function drawMine() { for (const sp of mineGroup.children.slice()) { mineGroup.remove(sp); sp.material.map.dispose(); sp.material.dispose(); }
+    for (const pin of draft && !mine.includes(draft) ? [...mine, draft] : mine) {
+      const c = document.createElement("canvas"), g = c.getContext("2d"); c.width = 52; c.height = 68; g.beginPath(); g.moveTo(26, 65); g.bezierCurveTo(20, 52, 4, 42, 4, 25); g.arc(26, 25, 22, Math.PI, 0); g.bezierCurveTo(48, 42, 32, 52, 26, 65); g.closePath(); g.fillStyle = "#ffb400"; g.fill(); g.lineWidth = 3; g.strokeStyle = "rgba(16,19,20,.9)"; g.stroke(); g.beginPath(); g.arc(26, 25, 8, 0, 7); g.fillStyle = "#101314"; g.fill(); mineSprite(c, pin, 3 / 68);
+      if (!pin.title) continue; const t = pin.title.length > 22 ? pin.title.slice(0, 21).trim() + "…" : pin.title, l = document.createElement("canvas"), k = l.getContext("2d"), font = "600 30px Figtree, system-ui, sans-serif"; k.font = font; l.width = Math.ceil(k.measureText(t).width) + 28; l.height = 46; k.font = font; k.fillStyle = "rgba(16,19,20,.85)"; k.beginPath(); k.roundRect ? k.roundRect(0, 0, l.width, 46, 12) : k.rect(0, 0, l.width, 46); k.fill(); k.fillStyle = "#eef0ee"; k.fillText(t, 14, 33); mineSprite(l, pin, -70 / 46); }
+    pinLayout();
+    $("places").querySelectorAll("[data-pin]").forEach(b => b.remove()); $("places").querySelector(".add").insertAdjacentHTML("afterend", mine.map(p => `<button class="card" data-pin="${p.id}"><i></i>${esc(p.title || "Pin")}</button>`).join("")); }
+  // the pin under a tap, if any: markers are drawn over everything, so the nearest one on screen wins
+  function pinUnder(cx, cy) { if (!mineGroup.visible) return null; const r = el.getBoundingClientRect(), s = pinScale(); let best = null, bd = 26; camera.updateMatrixWorld();
+    for (const sp of mineGroup.children) { if (sp.userData.label || sp.userData.pin === draft) continue; v3.copy(sp.position).project(camera); if (v3.z >= 1) continue; const d = Math.hypot((v3.x + 1) / 2 * r.width + r.left - cx, (1 - v3.y) / 2 * r.height + r.top - 38 * s - cy); if (d < bd) { bd = d; best = sp.userData.pin; } } return best; }
+  let placing = null, pinAtFix = false;
+  function startPlacing(pin) { closeAll(); closeHelp(); endWalk(); stopOrbit(); offerOrbit(null); placing = { pin }; $("placing").innerHTML = `Tap the map where the pin goes<div class="acts"><button data-p="here">Where I'm standing</button><button data-p="no">Cancel</button></div>`; $("placing").hidden = false; }
+  function stopPlacing() { placing = null; pinAtFix = false; $("placing").hidden = true; }
+  $("placing").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; if (b.dataset.p === "no") { stopPlacing(); return; }
+    if (meAt) { placeAt(meAt[0], meAt[1]); return; } pinAtFix = true; if (meWatch === null) $("here").click(); else say("Still looking for GPS."); });
+  async function placeAt(x, y) { if (!placing) return; const old = placing.pin; stopPlacing(); if (x < 0 || x > W || y < 0 || y > Hm) return; x = +x.toFixed(1); y = +y.toFixed(1);
+    if (!old) { draft = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), x, y, title: "", note: "", photo: null, at: Date.now() }; drawMine(); writePin(draft); return; }
+    const was = [old.x, old.y]; old.x = x; old.y = y; try { await pinStore("readwrite", s => s.put(old)); } catch (err) { [old.x, old.y] = was; say("The new spot couldn't be saved."); } drawMine(); readPin(old); }
+  // a photo is shrunk to 1600 pixels before it's saved, which also drops the location data inside it
+  async function shrink(file) { const url = URL.createObjectURL(file); try { const im = new Image(); im.src = url; await im.decode(); const k = Math.min(1, 1600 / Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement("canvas"); c.width = Math.round(im.naturalWidth * k); c.height = Math.round(im.naturalHeight * k); c.getContext("2d").drawImage(im, 0, 0, c.width, c.height); return c.toDataURL("image/jpeg", 0.82); } finally { URL.revokeObjectURL(url); } }
+  function writePin(pin) { let photo = pin.photo, work = null; const fresh = pin === draft, form = $("edit");
+    openEdit(`<h2>${fresh ? "New pin" : "Edit pin"}</h2><input type="text" id="pinT" maxlength="40" placeholder="What's here?" aria-label="Title" value="${esc(pin.title)}"><textarea id="pinN" rows="3" maxlength="2000" placeholder="Add a note" aria-label="Note">${esc(pin.note)}</textarea><div class="snap"></div>`,
+      async () => { if (work) await work; const p2 = { ...pin, title: $("pinT").value.trim(), note: $("pinN").value.trim(), photo }; await pinStore("readwrite", s => s.put(p2)); Object.assign(pin, p2);
+        if (fresh) { mine.push(pin); draft = null; } if (!state.layers.mine) { state.layers.mine = mineGroup.visible = true; $("map").querySelector("[data-k=mine]").setAttribute("aria-pressed", true); saveSettings(); } drawMine(); kept(); if (!fresh) readPin(pin); return true; },
+      () => { if (fresh) { draft = null; drawMine(); } else readPin(pin); });
+    const snap = () => { const s = form.querySelector(".snap"); if (!s) return; s.innerHTML = (photo ? `<img src="${photo}" alt="The photo on this pin">` : "") + `<label class="photo">${photo ? "Change photo" : "Add a photo"}<input type="file" accept="image/*"></label>` + (photo ? `<button type="button" class="drop">Remove</button>` : "");
+      s.querySelector("input").onchange = e => { const f = e.target.files[0]; if (!f) return; s.querySelector(".photo").firstChild.textContent = "Getting it ready…"; work = shrink(f).then(u => { photo = u; }, () => say("That photo couldn't be opened. Try another one.")).then(() => { work = null; snap(); }); };
+      if (photo) s.querySelector(".drop").onclick = () => { photo = null; snap(); }; }; snap(); }
+  let reading = null;
+  function goPin(pin) {  // fly there and open it, with the pin in the upper part of the screen, clear of its card
+    const t = w3(pin.x, pin.y, 0.5), d = camera.position.clone().sub(t); d.y = 0; if (d.length() < 1) d.set(1, 0, 1); d.setLength(70); const to = t.clone().add(d); to.y = Math.max(t.y, groundY(to)) + 40;
+    const a = lookAt(to, t), q = a.pitch - camera.fov * Math.PI / 180 * 0.27, c = Math.cos(q) * 50; fly(to, to.clone().add(new THREE.Vector3(-Math.sin(a.yaw) * c, Math.sin(q) * 50, -Math.cos(a.yaw) * c)), 1000); readPin(pin); }
+  function closePin() { reading = null; $("pin").hidden = true; $("pin").innerHTML = ""; }
+  function readPin(pin) { closeAll(); closeHelp(); offerOrbit(null); endWalk(); reading = pin; $("pin").innerHTML = `<button class="x" data-r="x" aria-label="Close">✕</button><h2>${esc(pin.title || "Pin")}</h2><div class="lab">${new Date(pin.at).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" })}</div>` +
+      (pin.note ? `<div class="note">${esc(pin.note)}</div>` : "") + (pin.photo ? `<img src="${pin.photo}" alt="Photo of ${esc(pin.title || "this spot")}">` : "") + `<div class="acts"><button data-r="edit">Edit</button><button data-r="move">Move</button><button data-r="del">Delete</button></div>`; $("pin").hidden = false; }
+  $("pin").addEventListener("click", async e => { const pin = reading; if (!pin) return; if (e.target.tagName === "IMG") { $("big").innerHTML = `<img src="${pin.photo}" alt="">`; $("big").hidden = false; return; }
+    const b = e.target.closest("button"); if (!b) return; const r = b.dataset.r; if (r === "x") closePin(); else if (r === "edit") { closePin(); writePin(pin); } else if (r === "move") { closePin(); startPlacing(pin); }
+    else if (!b.classList.contains("sure")) { b.classList.add("sure"); b.textContent = "Tap to delete"; setTimeout(() => { if (b.isConnected) { b.classList.remove("sure"); b.textContent = "Delete"; } }, 4000); }
+    else { try { await pinStore("readwrite", s => s.delete(pin.id)); } catch (err) { say("That pin couldn't be deleted."); return; } mine = mine.filter(p => p !== pin); closePin(); drawMine(); } });
+  $("big").addEventListener("click", () => { $("big").hidden = true; $("big").innerHTML = ""; });
+  pinStore("readonly", s => s.getAll()).then(a => { mine = a.sort((p, q) => p.at - q.at); drawMine(); }, () => {});
+
   // ---- walk a trail: the camera goes along it at eye height, looking where the trail leads. Dragging looks around without
   // stopping; the view swings back ahead a moment after you let go. The bar at the bottom pauses, changes speed or ends it.
   let walk = null;
@@ -788,11 +865,11 @@ async function main() {
   function pathAt(P_, s) { let lo = 0, hi = P_.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (P_[m][3] <= s) lo = m; else hi = m; } const a = P_[lo], b = P_[hi], f = Math.min(1, Math.max(0, (s - a[3]) / Math.max(1e-6, b[3] - a[3]))); return a.map((v, k) => v + (b[k] - v) * f); }
   const walkEye = s => { let z = 0; for (let k = -3; k <= 3; k++) z += pathAt(walk.path, s + k * 1.5)[4]; const p = pathAt(walk.path, s); return w3(p[0], p[1]).setY(Math.max(z / 7, p[4] - 0.4) * state.exag + EYE + 0.1 + p[2]); };
   function walkAim(s) { const a = walkEye(s), b = walkEye(Math.min(walk.len, s + 9)), c = walkEye(Math.min(walk.len, s + 16)), t = b.clone().lerp(c, 0.5); if (t.distanceTo(a) < 1) return null; const o = lookAt(a, t); o.pitch = o.pitch * 0.7 - 0.06; return o; }
-  function startWalk(name) { stopOrbit(); offerOrbit(null); const path = trailPath(name); slim = 0.33; walk = { name, path, len: path[path.length - 1][3], s: 0, speed: walk ? walk.speed : 1, play: true, ready: false, off: 0, offP: 0 };
+  function startWalk(name) { stopPlacing(); closePin(); stopOrbit(); offerOrbit(null); const path = trailPath(name); slim = 0.33; walk = { name, path, len: path[path.length - 1][3], s: 0, speed: walk ? walk.speed : 1, play: true, ready: false, off: 0, offP: 0 };
     if (trailOff[name]) { trailOff[name] = false; $("map").querySelector(`[data-t="${name}"]`).setAttribute("aria-pressed", true); saveSettings(); } repaint();
     const p = walkEye(0), a = walkAim(0), t = p.clone().add(new THREE.Vector3(-Math.sin(a.yaw) * 20, Math.tan(a.pitch) * 20, -Math.cos(a.yaw) * 20)); walk.yaw = a.yaw; walk.pitch = a.pitch; fly(p, t, 1800); walk.fly = anim; walkBar(); }
-  function endWalk(done) { if (!walk) return; const w = walk; walk = null; slim = 1; repaint(); $("walk").hidden = true; if (done) { say(`That's the end of ${w.name}.`); offerOrbit({ stand: camera.position.clone() }); } }
-  function walkBar() { $("walk").hidden = !walk; if (!walk) return; $("walk").querySelector("b").textContent = walk.name; const b = $("walk").querySelectorAll("button"); b[0].textContent = walk.play ? "❚❚" : "▶"; b[0].setAttribute("aria-label", walk.play ? "Pause" : "Go on"); b[1].textContent = walk.speed + "×"; }
+  function endWalk(done) { if (!walk) return; const w = walk; walk = null; slim = 1; repaint(); $("walk").hidden = true; if (done) { say(`That's the end of ${names[w.name] || "the " + nameOf(w.name).toLowerCase()}.`); offerOrbit({ stand: camera.position.clone() }); } }
+  function walkBar() { $("walk").hidden = !walk; if (!walk) return; $("walk").querySelector("b").textContent = nameOf(walk.name); const b = $("walk").querySelectorAll("button"); b[0].textContent = walk.play ? "❚❚" : "▶"; b[0].setAttribute("aria-label", walk.play ? "Pause" : "Go on"); b[1].textContent = walk.speed + "×"; }
   $("walk").addEventListener("click", e => { const b = e.target.closest("button"); if (!b || !walk) return; if (b.dataset.w === "stop") { endWalk(); return; } if (b.dataset.w === "play") walk.play = !walk.play; else walk.speed = walk.speed >= 4 ? 1 : walk.speed * 2; walkBar(); });
   function walkStep(dt) { if (!walk) return;
     if (!walk.ready) { if (anim === walk.fly) return; if (anim) { endWalk(); return; } walk.ready = true; }  // still flying to the start
@@ -812,7 +889,7 @@ async function main() {
   function say(msg) { const t = $("toast"); t.textContent = msg; t.style.left = "50%"; t.style.top = "45%"; t.style.width = "min(300px, 80vw)"; t.style.textAlign = "center"; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; t.style.width = ""; }, 5000); }
   function placeMe() { if (!me || !meAt) return; const [x, y, r] = meAt, n = Hm - y, p = P(x, n, gAt(x, n) * state.exag); me.dot.position.set(p[0], p[1] + 1, p[2]);
     const q = me.ring.geometry.attributes.position; q.setXYZ(0, p[0], p[1] + 0.5, p[2]); for (let k = 0; k <= 48; k++) { const a = k / 48 * 2 * Math.PI, X = Math.min(W, Math.max(0, x + Math.cos(a) * r)), N_ = Math.min(Hm, Math.max(0, n + Math.sin(a) * r)), v = P(X, N_, gAt(X, N_) * state.exag); q.setXYZ(k + 1, v[0], v[1] + 0.5, v[2]); } q.needsUpdate = true; dirty = true; }
-  function hereOff() { if (meWatch !== null) navigator.geolocation.clearWatch(meWatch); meWatch = null; meAt = null; if (me) { me.dot.visible = me.ring.visible = false; } $("here").classList.remove("wait"); $("here").setAttribute("aria-pressed", "false"); dirty = true; }
+  function hereOff() { pinAtFix = false; if (meWatch !== null) navigator.geolocation.clearWatch(meWatch); meWatch = null; meAt = null; if (me) { me.dot.visible = me.ring.visible = false; } $("here").classList.remove("wait"); $("here").setAttribute("aria-pressed", "false"); dirty = true; }
   function hereFix(g) { const [x, y] = toMap(g.coords.latitude, g.coords.longitude); $("here").classList.remove("wait");
     if (x < 0 || x > W || y < 0 || y > Hm) { const d = Math.hypot(x - Math.min(W, Math.max(0, x)), y - Math.min(Hm, Math.max(0, y))) / 1609.34; hereOff(); say(`You're ${d < 10 ? d.toFixed(1) : Math.round(d)} miles off this map. Your dot shows up once you're on it.`); return; }
     if (!me) { const c = document.createElement("canvas"); c.width = c.height = 64; const k = c.getContext("2d"); k.beginPath(); k.arc(32, 32, 26, 0, 7); k.fillStyle = "#fff"; k.fill(); k.beginPath(); k.arc(32, 32, 19, 0, 7); k.fillStyle = "#1a7cff"; k.fill();
@@ -820,7 +897,8 @@ async function main() {
       const rg = new THREE.BufferGeometry(); rg.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(150), 3)); const ix = []; for (let q = 0; q < 48; q++) ix.push(0, q + 2, q + 1); rg.setIndex(ix);
       const ring = new THREE.Mesh(rg, new THREE.MeshBasicMaterial({ color: 0x1a7cff, transparent: true, opacity: 0.28, depthTest: false, side: THREE.DoubleSide })); ring.renderOrder = 11; ring.frustumCulled = false; scene.add(ring, dot); me = { dot, ring }; }
     meAt = [x, y, Math.min(200, Math.max(2, g.coords.accuracy || 10))]; me.dot.visible = me.ring.visible = true; placeMe();
-    if (meFirst) { meFirst = false; const t = w3(x, y), q = t.clone().add(new THREE.Vector3(0, 70, 55)); fly(q, t, 1500); say(`You're here, give or take ${Math.round(meAt[2] * 3.281)} ft.`); } }
+    if (meFirst) { meFirst = false; const t = w3(x, y), q = t.clone().add(new THREE.Vector3(0, 70, 55)); fly(q, t, 1500); say(`You're here, give or take ${Math.round(meAt[2] * 3.281)} ft.`); }
+    if (pinAtFix) placeAt(x, y); }
   $("here").addEventListener("click", () => { if (meWatch !== null) { hereOff(); return; }
     if (!navigator.geolocation) { say("This browser can't share your location."); return; } mapTouched(); meFirst = true; $("here").classList.add("wait"); $("here").setAttribute("aria-pressed", "true");
     meWatch = navigator.geolocation.watchPosition(hereFix, err => { if (err.code === 1) { hereOff(); say("Location is turned off for this page. Allow it in your browser's settings for this site, then tap again."); } else if (!meAt) say("Still looking for GPS. It works best under open sky."); }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 }); });
@@ -828,32 +906,31 @@ async function main() {
   $("compass").addEventListener("click", () => { mapTouched(); const p = camera.position.clone(); fly(p, p.clone().add(new THREE.Vector3(0, Math.tan(look.pitch) * 100, -100)), 700); });
   // place names that would cover a more important one fade out (House first, then Barn, Cabin and the foundation)
   const pinOrder = () => pinGroup.children.slice().sort((a, b) => RANK(a.userData.pl.name) - RANK(b.userData.pl.name));
-  const v3 = new THREE.Vector3();
-  function pinFade() { if (!pinGroup.visible) return; const H = el.clientHeight, Wd = el.clientWidth, s = 0.42 * H / (Math.max(500, H) * 2 * Math.tan(camera.fov * Math.PI / 360)), kept = [];
-    camera.updateMatrixWorld();
-    for (const sp of pinOrder()) { v3.copy(sp.position).project(camera); const x = (v3.x + 1) / 2 * Wd, y = (1 - v3.y) / 2 * H, w = sp.userData.w * s;
-      const r = [x - w / 2, y - 62 * s, x + w / 2, y - 16 * s], hit = kept.some(q => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1]);
-      sp.visible = v3.z < 1 && !hit; if (sp.visible) kept.push(r); } }
+  const pinScale = () => { const H = el.clientHeight; return 0.42 * H / (Math.max(500, H) * 2 * Math.tan(camera.fov * Math.PI / 360)); };  // screen pixels per pixel of a label's picture
+  function pinFade() { const H = el.clientHeight, Wd = el.clientWidth, s = pinScale(), taken = []; camera.updateMatrixWorld();
+    const run = (sp, lo, hi) => { v3.copy(sp.position).project(camera); const x = (v3.x + 1) / 2 * Wd, y = (1 - v3.y) / 2 * H, w = sp.userData.w * s;
+      const r = [x - w / 2, y - hi * s, x + w / 2, y - lo * s], hit = taken.some(q => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1]);
+      sp.visible = v3.z < 1 && !hit; if (sp.visible) taken.push(r); };
+    if (mineGroup.visible) for (const sp of mineGroup.children) if (sp.userData.label) run(sp, 70, 116);  // people's own pins come first; their markers never fade
+    if (pinGroup.visible) for (const sp of pinOrder()) run(sp, 16, 62); }
 
   // help: shown at the start of every visit, and again from the ? in the title
   const touch = matchMedia("(pointer: coarse)").matches;
   const HELP = touch ? [["Drag", "look around"], ["Two fingers", "slide the land"], ["Pinch", "move closer or back"], ["Double-tap", "fly to that spot"]]
     : [["Drag", "look around"], ["Right-drag", "slide the land"], ["Scroll wheel", "move closer or back"], ["Double-click", "fly to that spot"], ["W A S D", "walk; Q and E go down and up"]];
   // Installing: Android Chrome hands the page its own install window (installAsk); iPhones never do, so there the button shows the steps.
-  const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1), android = /Android/.test(navigator.userAgent);
-  const installed = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
   const STEPS = iOS ? ["Open this page in Safari.", "Tap Share, the square with an arrow pointing up. On newer iPhones it's under the ••• button.", "Scroll down and tap Add to Home Screen, then Add."]
     : android ? ["Tap the ⋮ menu at the top right. If this page opened inside another app, choose Open in Chrome first.", "Tap Add to Home screen or Install app.", "Tap Install."] : ["Look for the install icon at the right end of the address bar, or open the browser's menu.", "Choose Install Maple Chase."];
   function helpMain() { $("help").innerHTML = `<b>Moving around</b><ul>${HELP.map(([a, b]) => `<li>${a}<span>${b}</span></li>`).join("")}</ul>
-    <div class="lab" style="margin-bottom:10px">Map, Features and Places sit along the bottom. Tap a trail to see its name.</div>
+    <div class="lab" style="margin-bottom:10px">Name the trails with the pencil under Features. Drop pins with notes and photos under Places.</div>
     <div class="two">${installed() ? "" : `<button data-h="install">Save to home screen</button>`}<button data-h="reset">Reset to defaults</button></div><button class="ok">Got it</button>`; }
   function helpSteps() { $("help").innerHTML = `<b>Save to home screen</b><ol id="steps">${STEPS.map(t => `<li>${t}</li>`).join("")}</ol><button class="ok">Got it</button>`; }
   helpMain();
-  function closeHelp() { $("help").hidden = true; }
+  function closeHelp() { $("help").hidden = true; closePin(); }
   $("help").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return; if (b.classList.contains("ok")) { closeHelp(); return; }
     if (b.dataset.h === "reset") { try { localStorage.removeItem("mc-settings"); } catch (err) {} location.reload(); return; }
     const ask = window.installAsk; if (!ask) { helpSteps(); return; } window.installAsk = null; closeHelp(); try { await ask.prompt(); } catch (err) { $("help").hidden = false; helpSteps(); } });
-  $("helpBtn").addEventListener("click", () => { helpMain(); $("help").hidden = !$("help").hidden; if (!$("help").hidden) { closeAll(); endWalk(); offerOrbit(null); } });
+  $("helpBtn").addEventListener("click", () => { helpMain(); $("help").hidden = !$("help").hidden; if (!$("help").hidden) { closeAll(); closePin(); stopPlacing(); endWalk(); offerOrbit(null); } });
   $("help").hidden = false;
   // draw only while something moves or changes (taps, layer switches); a slow 2.5 per second redraw picks up tiles as they arrive.
   // A still view then costs the phone almost nothing.
