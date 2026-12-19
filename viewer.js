@@ -207,102 +207,99 @@ async function main() {
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const k = j * w + i, v = cp.d[k * 4] * 256 + cp.d[k * 4 + 1]; if (!v) continue;
       const x = (i + .5) * B, n = (j + .5) * B; vid[k] = nv++; xs.push(x); ns.push(n); top.push(v / 100); gnd.push(gAt(x, n));
       colr.push(cd[k * 4] / 255, cd[k * 4 + 1] / 255, cd[k * 4 + 2] / 255); }
-    // two neighbouring cells of different crowns (blue: crown number) more than 1.5 m apart in height are not joined
-    const split = (k1, k2) => cp.d[k1 * 4 + 2] !== cp.d[k2 * 4 + 2] && Math.abs((cp.d[k1 * 4] - cp.d[k2 * 4]) * 256 + cp.d[k1 * 4 + 1] - cp.d[k2 * 4 + 1]) > 150;
-    let nq = 0;
-    for (let pass = 0; pass < 2; pass++) {
-      if (pass) var idx = new Uint32Array(nq * 6); let m = 0;
-      for (let j = 0; j < h - 1; j++) for (let i = 0; i < w - 1; i++) { const a = vid[j * w + i], b = vid[j * w + i + 1], c = vid[(j + 1) * w + i], d = vid[(j + 1) * w + i + 1];
-        if (a < 0 || b < 0 || c < 0 || d < 0) continue;
-        if (split(j * w + i, j * w + i + 1) || split(j * w + i, (j + 1) * w + i) || split(j * w + i + 1, (j + 1) * w + i + 1) || split((j + 1) * w + i, (j + 1) * w + i + 1) || split(j * w + i, (j + 1) * w + i + 1)) continue;
-        if (!pass) { nq++; continue; } idx[m++] = a; idx[m++] = c; idx[m++] = b; idx[m++] = b; idx[m++] = c; idx[m++] = d; }
-    }
-    const pos = new Float32Array(nv * 3); for (let q = 0; q < nv; q++) { pos[q * 3] = xs[q] - W / 2; pos[q * 3 + 2] = ns[q] - Hm / 2; }
-    const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    const cols = new Float32Array(colr); for (let q = 0; q < cols.length; q++) cols[q] = Math.pow(cols[q], 2.2);
-    geo.setAttribute("color", new THREE.BufferAttribute(cols, 3)); geo.setIndex(new THREE.BufferAttribute(idx, 1));
-    const cmat_ = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, side: THREE.DoubleSide });
-    cmat_.onBeforeCompile = sh => { sh.uniforms.uCam = cutU.cam; sh.uniforms.uR = cutU.r;  // no sheet within uR of the camera: single trees stand there instead
-      sh.vertexShader = "varying vec2 vWP;\n" + sh.vertexShader.replace("#include <project_vertex>", "#include <project_vertex>\n vWP = (modelMatrix * vec4(transformed, 1.0)).xz;");
-      sh.fragmentShader = "uniform vec2 uCam; uniform float uR; varying vec2 vWP;\n" + sh.fragmentShader.replace("void main() {", "void main() {\n if (distance(vWP, uCam) < uR) discard;"); };
-    canopy = new THREE.Mesh(geo, cmat_);
-    canopy.userData = { top: Float32Array.from(top), gnd: Float32Array.from(gnd) };
+    const H_ = new Float32Array(w * h); for (let k = 0; k < w * h; k++) if (vid[k] >= 0) H_[k] = Math.max(0.1, top[vid[k]] - gnd[vid[k]]);
+    const sh = tuftShade(H_, w, h, B, 2), pos = new Float32Array(nv * 3), cols = new Uint8Array(nv * 4);
+    for (let k = 0; k < w * h; k++) { const q = vid[k]; if (q < 0) continue; pos[q * 3] = xs[q] - W / 2; pos[q * 3 + 2] = ns[q] - Hm / 2;
+      for (let c = 0; c < 3; c++) cols[q * 4 + c] = Math.min(255, colr[q * 3 + c] * 255 * sh[k]); cols[q * 4 + 3] = 95; }  // tufts 1.9 m across on a 1.05 m grid
+    const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(pos, 3)); geo.setAttribute("tint", new THREE.BufferAttribute(cols, 4, true));
+    canopy = new THREE.Points(geo, tuftMat(true)); canopy.userData = { top: Float32Array.from(top), gnd: Float32Array.from(gnd) };
     scene.add(canopy); veg = true; vegHeights(); vegLook(); loadTrunks().catch(() => {});
   }
   function vegHeights() {
     if (!veg) return; const e = state.exag;
     { const p = canopy.geometry.attributes.position.array, { top, gnd } = canopy.userData; for (let q = 0; q < top.length; q++) p[q * 3 + 1] = top[q] + gnd[q] * (e - 1);
-      canopy.geometry.attributes.position.needsUpdate = true; canopy.geometry.computeVertexNormals(); canopy.geometry.computeBoundingSphere(); }
+      canopy.geometry.attributes.position.needsUpdate = true; canopy.geometry.computeBoundingSphere(); }
   }
-  // ---- single trees near the camera, each built straight from its own cells of the 2023 canopy height model (35 cm) ----
-  // crowns.py split the canopy into one crown per tree top and wrote tiles/k_c_r.png on the 35 cm tile grid: red is the canopy
-  // height in 0.2 m steps, green and the low 4 bits of blue number the crown within the tile, and blue + 128 marks an evergreen
-  // (from the VCGI 2022 tree canopy layer, coniferous or deciduous, by majority over the crown; the few crowns it leaves
-  // unclassed go by their colour in the leaf-off and fall photos). Each crown's top is its canopy cells above its underside, at the lidar's heights (pits where a pulse went through a gap in the leaves filled to the leaves round them); its sides
-  // drop from the crown's outline to a bowl-shaped underside that closes it. The lidar sees only the top, so the underside is not
-  // measured: under the top it sits at 30 % of the tree's height for an evergreen and 50 % for a deciduous tree, and
-  // it rises toward the outline. The colour is the summer photo over each cell, a little cooler on evergreens.
-  // Crowns whose middle lies within TREE_NEAR of the camera are built (every second cell beyond TREE_FULL); the canopy sheet is cut away over the same circle.
-  let crownTiles = null, vegCol = null; const TREE_NEAR = 200, TREE_FULL = 110, cutU = { cam: { value: new THREE.Vector2() }, r: { value: 0 } };
-  let crownMat = null, trunkGeo = null, barks = null, crownBusy = false, lastBuild = null;
+  // ---- the canopy, drawn straight from the 2023 canopy height model (35 cm) ----
+  // Each canopy cell is one tuft of leaves standing at that cell's measured height. There are no tree shapes: a crown looks the
+  // way it does because its cells are at the heights the lidar measured. Where a cell stands above its lowest neighbour, more
+  // tufts run down the crown's side to that neighbour's height, or to the crown's underside if that is higher; the lidar sees
+  // only the top, so those side tufts and the underside (30 % of the tree's height for an evergreen, 50 % for a deciduous tree)
+  // are filled in, not measured. Trunks are filled in too, one under each crown's highest cell.
+  // crowns.py writes tiles/k_c_r.png on the 35 cm tile grid: red is the canopy height in 0.2 m steps, green and the low 4 bits of
+  // blue number the crown within the tile, blue + 128 marks an evergreen (VCGI 2022 tree canopy layer). The colour is the summer
+  // photo over the cell. Within TREE_FULL of the camera every cell is drawn; out to TREE_NEAR, the highest of each 2 x 2 cells;
+  // beyond that, the highest of each 3 x 3 (canopy_1m.png).
+  let crownTiles = null, vegCol = null; const TREE_NEAR = 200, TREE_FULL = 80, cutU = { cam: { value: new THREE.Vector2() }, r: { value: 0 } };
+  let crownMat = null, trunkGeo = null, barks = null, crownBusy = false, lastBuild = null, leafTex = null; const tuftU = { px: { value: 600 }, op: { value: 1 } };
+  function leaves() {  // the tuft picture: overlapping leaf shapes in a round cluster, lighter toward the top
+    if (leafTex) return leafTex; const c = document.createElement("canvas"); c.width = c.height = 128; const x = c.getContext("2d");
+    for (let q = 0; q < 46; q++) { const r = 56 * Math.pow(1 - q / 46 * 0.97, 0.75), a = q * 2.39996, s = 165 + (q * 37 % 90); x.save(); x.translate(64 + r * Math.cos(a), 64 + r * Math.sin(a)); x.rotate(a * 1.7);
+      x.fillStyle = `rgb(${s},${s},${s})`; x.beginPath(); x.ellipse(0, 0, 13, 6.5, 0, 0, 7); x.fill(); x.restore(); }
+    leafTex = new THREE.CanvasTexture(c); return leafTex; }
+  function tuftMat(far) {
+    return new THREE.ShaderMaterial({ transparent: true, uniforms: { tex: { value: leaves() }, uPx: tuftU.px, uOp: tuftU.op, uCam: cutU.cam, uR: cutU.r },
+      vertexShader: `attribute vec4 tint; uniform float uPx; uniform vec2 uCam; uniform float uR; varying vec3 vC; varying vec2 vRot;
+        void main() { vC = pow(tint.rgb, vec3(2.2)); float a = fract(dot(position.xz, vec2(0.731, 1.117))) * 6.2832; vRot = vec2(cos(a), sin(a));
+          vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv;
+          gl_PointSize = max(1.5, tint.a * 5.1 * projectionMatrix[1][1] * uPx * 0.5 / (projectionMatrix[3][3] == 1.0 ? 1.0 : max(0.5, -mv.z)));
+          ${far ? "if (distance(position.xz, uCam) < uR) gl_Position = vec4(0.0, 0.0, 2.0, 1.0);" : ""} }`,
+      fragmentShader: `uniform sampler2D tex; uniform float uOp; varying vec3 vC; varying vec2 vRot;
+        void main() { vec2 p = gl_PointCoord - 0.5; vec4 t = texture2D(tex, vec2(p.x * vRot.x - p.y * vRot.y, p.x * vRot.y + p.y * vRot.x) + 0.5); if (t.a < 0.4) discard;
+          gl_FragColor = vec4(vC * t.r * 1.15, uOp);
+          #include <encodings_fragment>
+        }` }); }
+  function tuftShade(H, w, h, cell, r) {  // light on each cell from the slope of the canopy round it, darker where it sits below its neighbours
+    const S1 = new Float32Array(w * h), S = new Float32Array(w * h), out = new Float32Array(w * h), n = 2 * r + 1, cl = (v, m) => v < 0 ? 0 : v > m ? m : v;
+    for (let j = 0; j < h; j++) { let s = 0; for (let k = -r; k <= r; k++) s += H[j * w + cl(k, w - 1)]; for (let i = 0; i < w; i++) { S1[j * w + i] = s / n; s += H[j * w + cl(i + r + 1, w - 1)] - H[j * w + cl(i - r, w - 1)]; } }
+    for (let i = 0; i < w; i++) { let s = 0; for (let k = -r; k <= r; k++) s += S1[cl(k, h - 1) * w + i]; for (let j = 0; j < h; j++) { S[j * w + i] = s / n; s += S1[cl(j + r + 1, h - 1) * w + i] - S1[cl(j - r, h - 1) * w + i]; } }
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const q = j * w + i; if (!H[q]) continue;
+      const gx = (S[j * w + cl(i + 1, w - 1)] - S[j * w + cl(i - 1, w - 1)]) / (2 * cell), gz = (S[cl(j + 1, h - 1) * w + i] - S[cl(j - 1, h - 1) * w + i]) / (2 * cell);
+      const l = Math.max(0, (0.54 * gx + 0.65 + 0.54 * gz) / Math.sqrt(1 + gx * gx + gz * gz)); out[q] = (0.72 + 0.5 * l) * (1 + Math.max(-0.45, Math.min(0.12, (H[q] - S[q]) * 0.07))); }
+    return out; }
+  function filled(H, N, r) {  // the canopy's outer surface: gaps narrower than 2r+1 cells closed (highest, then lowest, in a square window). Only used to find crown sides
+    const pass = (A, f, sx, sy) => { const O = new Float32Array(N * N); for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { let v = A[j * N + i]; for (let k = -r; k <= r; k++) { const a = i + k * sx, b = j + k * sy; if (a >= 0 && b >= 0 && a < N && b < N) v = f(v, A[b * N + a]); } O[j * N + i] = v; } return O; };
+    const hi = (a, b) => a > b ? a : b, lo = (a, b) => a < b ? a : b; return pass(pass(pass(pass(H, hi, 1, 0), hi, 0, 1), lo, 1, 0), lo, 0, 1); }
   async function loadTrunks() {
-    if (crownTiles) return; crownTiles = new Map();
-    crownMat = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, side: THREE.DoubleSide });
+    if (crownTiles) return; crownTiles = new Map(); crownMat = tuftMat(false);
     trunkGeo = new THREE.CylinderGeometry(0.6, 1, 1, 6, 1, true); trunkGeo.translate(0, 0.5, 0);
     const lin = h => new THREE.Color(h).convertSRGBToLinear();
     barks = [new THREE.MeshLambertMaterial({ color: lin(0x5a534a) }), new THREE.MeshLambertMaterial({ color: lin(0x3f3227) })];  // deciduous grey bark, evergreen brown bark
     trunkLook();
   }
-  async function crownTile(c, r) {  // one tile's crowns: heights, crown numbers, colours, and each crown's top, middle and type
+  async function crownTile(c, r) {  // one tile's canopy: heights, crown numbers, shade, colours, and each crown's highest cell and type
     const key = c + "_" + r; if (crownTiles.has(key)) return crownTiles.get(key);
     const p = (async () => {
       const [kb, ub] = await Promise.all([get(`tiles/k_${c}_${r}.png`), get(`tiles/u_${c}_${r}.jpg`)]);
       const k = await pixels(kb), u = await pixels(ub), N = TP, n = N * N, H = new Float32Array(n), ID = new Uint16Array(n);
       let most = 0; for (let q = 0; q < n; q++) { const R_ = k.d[q * 4]; if (!R_) continue; H[q] = R_ * 0.2; ID[q] = k.d[q * 4 + 1] | ((k.d[q * 4 + 2] & 15) << 8); if (ID[q] > most) most = ID[q]; }
-      const hmax = new Float32Array(most + 1), top = new Int32Array(most + 1).fill(-1), ev = new Uint8Array(most + 1), si = new Float64Array(most + 1), sj = new Float64Array(most + 1), cnt = new Uint32Array(most + 1);
-      for (let q = 0; q < n; q++) { const id = ID[q]; if (!id) continue; if (H[q] > hmax[id]) { hmax[id] = H[q]; top[id] = q; } ev[id] = k.d[q * 4 + 2] >> 7; si[id] += q % N; sj[id] += (q / N) | 0; cnt[id]++; }
-      const mid = []; for (let id = 1; id <= most; id++) mid[id] = cnt[id] ? [si[id] / cnt[id], sj[id] / cnt[id]] : [0, 0];
-      const reach = new Float32Array(most + 1);  // each crown's furthest cell from its top, in cells
-      for (let q = 0; q < n; q++) { const id = ID[q]; if (!id) continue; const t = top[id], d = Math.hypot(q % N - t % N, ((q / N) | 0) - ((t / N) | 0)); if (d > reach[id]) reach[id] = d; }
-      return { c, r, N, H, ID, col: u.d, hmax, top, ev, mid, reach, most, parts: null };
+      const hmax = new Float32Array(most + 1), top = new Int32Array(most + 1).fill(-1), ev = new Uint8Array(most + 1);
+      for (let q = 0; q < n; q++) { const id = ID[q]; if (!id) continue; if (H[q] > hmax[id]) { hmax[id] = H[q]; top[id] = q; } ev[id] = k.d[q * 4 + 2] >> 7; }
+      return { c, r, N, H, F: filled(H, N, 2), ID, col: u.d, sh: tuftShade(H, N, N, CELL, 4), hmax, top, ev, most, parts: null };
     })();
     crownTiles.set(key, p); p.catch(() => crownTiles.delete(key)); return p;
   }
-  function buildCrowns(T, cx, cn, R) {  // the crowns of tile T whose middle is within R of (cx, cn) in map metres
-    // crowns within TREE_FULL of the camera, and small crowns, use every 35 cm cell; further crowns use every second cell (70 cm)
-    const { N, H, ID, col, hmax, ev, mid, top, reach } = T, x0 = T.c * TM, n0 = T.r * TM, e = state.exag;
-    const want = new Uint8Array(T.most + 1); let any = false;
-    for (let id = 1; id <= T.most; id++) { const [i, j] = mid[id]; const dd = Math.hypot(x0 + (i + 0.5) * CELL - cx, n0 + (j + 0.5) * CELL - cn); if (dd < R) { want[id] = dd < TREE_FULL || reach[id] < 7 ? 1 : 2; any = true; } }
-    if (!any) return null;
-    const vid = new Int32Array(N * N).fill(-1), pos = [], colr = [], idx = [], c3 = new THREE.Color(); let nv = 0;
-    const base = id => hmax[id] * (ev[id] ? 0.3 : 0.5);
-    // two vertices a cell: its top, and the underside below it. The underside is a shallow bowl: at the crown's base under the
-    // top, rising toward the outline so the crown thins to its edge, the way a real crown's lower branches spread and lift
-    for (let q = 0; q < N * N; q++) { const id = ID[q]; if (!id || !want[id] || H[q] < base(id)) continue;
-      const i = q % N, j = (q / N) | 0; if (want[id] === 2 && (i & 1 || j & 1)) continue; const x = x0 + (i + 0.5) * CELL, nn = n0 + (j + 0.5) * CELL, g = gAt(x, nn) * e, h = H[q], t = top[id], d = Math.min(1, Math.hypot(i - t % N, j - ((t / N) | 0)) / Math.max(1, reach[id])), b0 = base(id) - 0.06 * hmax[id], b = Math.max(0.2, Math.min(b0 + (h - b0) * 0.8 * d * d, h - 0.5));
-      vid[q] = nv; pos.push(x - W / 2, g + h, nn - Hm / 2, x - W / 2, g + b, nn - Hm / 2);
-      c3.setRGB(col[q * 4] / 255, col[q * 4 + 1] / 255, col[q * 4 + 2] / 255);
-      if (ev[id]) { c3.r *= 0.86; c3.g *= 0.95; c3.b *= 0.95; }
-      c3.convertSRGBToLinear(); colr.push(c3.r, c3.g, c3.b, c3.r * 0.4, c3.g * 0.4, c3.b * 0.4); nv += 2; }
-    // the top: a triangle wherever three of a 2 × 2 block of cells are one crown; the underside the same, facing down
-    const edges = new Set(), edge = (a, b) => edges.add(a * 4194304 + b);  // directed edges of the top, each triangle wound facing up
-    const tri = (a, b, c) => { idx.push(a, b, c, b + 1, a + 1, c + 1); edge(a, b); edge(b, c); edge(c, a); };
-    for (const sp of [1, 2]) for (let j = 0; j < N - sp; j += sp) for (let i = 0; i < N - sp; i += sp) {
-      const q = j * N + i, qb = q + sp, qc = q + N * sp, qd = qc + sp, A = vid[q], Bv = vid[qb], Cv = vid[qc], D = vid[qd];
-      const same = (u_, v_) => vid[u_] >= 0 && vid[v_] >= 0 && ID[u_] === ID[v_] && want[ID[u_]] === sp;
-      const a = A >= 0, b = Bv >= 0, c = Cv >= 0, d = D >= 0;
-      if (a && b && c && d && same(q, qb) && same(q, qc) && same(q, qd)) { tri(A, Cv, Bv); tri(Bv, Cv, D); continue; }
-      if (same(q, qb) && same(q, qc)) tri(A, Cv, Bv);
-      else if (same(qb, qc) && same(qb, qd)) tri(Bv, Cv, D);
-      else if (same(q, qb) && same(q, qd)) tri(A, D, Bv);
-      else if (same(q, qc) && same(q, qd)) tri(A, Cv, D);
-    }
-    // the sides: every outline edge of a top (one no other triangle shares) drops to the underside, wound facing out
-    for (const k_ of edges) { const a = Math.floor(k_ / 4194304), b = k_ % 4194304; if (edges.has(b * 4194304 + a)) continue; idx.push(b, a, a + 1, b, a + 1, b + 1); }
-    const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute("color", new THREE.Float32BufferAttribute(colr, 3));
-    geo.setIndex(nv > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1)); geo.computeVertexNormals(); geo.computeBoundingSphere();
-    const parts = [new THREE.Mesh(geo, crownMat)], M = new THREE.Matrix4(), tr = [[], []];
-    for (let id = 1; id <= T.most; id++) if (want[id] && top[id] >= 0) tr[ev[id]].push(id);
+  function buildCrowns(T, cx, cn, R) {  // the canopy of tile T within R of (cx, cn) in map metres
+    const { N, H, F, ID, col, sh, hmax, ev, top } = T, x0 = T.c * TM, n0 = T.r * TM, e = state.exag, base = id => hmax[id] * (ev[id] ? 0.3 : 0.5);
+    let pos = new Float32Array(3e5), tint = new Uint8Array(4e5), nv = 0;
+    const put = (q, i, j, y, k, size) => { if ((nv + 1) * 3 > pos.length) { const a = new Float32Array(pos.length * 2); a.set(pos); pos = a; const b = new Uint8Array(tint.length * 2); b.set(tint); tint = b; }
+      pos[nv * 3] = x0 + (i + 0.5) * CELL - W / 2; pos[nv * 3 + 1] = y; pos[nv * 3 + 2] = n0 + (j + 0.5) * CELL - Hm / 2;
+      for (let c = 0; c < 3; c++) tint[nv * 4 + c] = Math.min(255, col[q * 4 + c] * k); tint[nv * 4 + 3] = size * 50; nv++; };
+    for (let J = 0; J < N; J += 2) for (let I = 0; I < N; I += 2) {
+      const dd = Math.hypot(x0 + (I + 1) * CELL - cx, n0 + (J + 1) * CELL - cn); if (dd > R) continue;
+      const full = dd < TREE_FULL, st = full ? 1 : 2; let hq = -1;
+      if (!full) { for (const q of [J * N + I, J * N + I + 1, J * N + N + I, J * N + N + I + 1]) if (H[q] && (hq < 0 || H[q] > H[hq])) hq = q; if (hq < 0) continue; }
+      for (let s = 0; s < (full ? 4 : 1); s++) { const q = full ? (J + (s >> 1)) * N + I + (s & 1) : hq; if (!H[q]) continue;
+        const i = q % N, j = (q / N) | 0, id = ID[q], h = H[q], g = gAt(x0 + (i + 0.5) * CELL, n0 + (j + 0.5) * CELL) * e, size = full ? 0.8 : 1.3, step = full ? 0.5 : 0.9;
+        const k = sh[q] * (ev[id] ? 0.93 : 1); put(q, i, j, g + h, k, size);
+        let low = F[q]; if (i >= st) low = Math.min(low, F[q - st]); if (i < N - st) low = Math.min(low, F[q + st]); if (j >= st) low = Math.min(low, F[q - st * N]); if (j < N - st) low = Math.min(low, F[q + st * N]);
+        const b = base(id), t = top[id], ti = t % N, tj = (t / N) | 0; low = Math.max(low, b); let m = 0;
+        for (let y = h - step; y > low; y -= step) { m++; const f = (h - y) / Math.max(1, h - b), w = 0.5 * f * f, a1 = (q * 7 + m * 13) % 17 / 17 - 0.5, a2 = (q * 11 + m * 5) % 19 / 19 - 0.5;  // the side leans in toward the crown's middle as it goes down
+          put(q, i + (ti - i) * w + a1 * 2 * st, j + (tj - j) * w + a2 * 2 * st, g + y, k * Math.max(0.5, 1 - 0.05 * (h - y)) * (1 + 0.25 * a1), size * 1.1); } } }
+    if (!nv) return null;
+    const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(pos.slice(0, nv * 3), 3)); geo.setAttribute("tint", new THREE.BufferAttribute(tint.slice(0, nv * 4), 4, true)); geo.computeBoundingSphere();
+    const parts = [new THREE.Points(geo, crownMat)], M = new THREE.Matrix4(), tr = [[], []];
+    for (let id = 1; id <= T.most; id++) { const t = top[id]; if (t >= 0 && hmax[id] > 4 && Math.hypot(x0 + (t % N + 0.5) * CELL - cx, n0 + (((t / N) | 0) + 0.5) * CELL - cn) < R) tr[ev[id]].push(id); }
     tr.forEach((L, k_) => { if (!L.length) return; const m = new THREE.InstancedMesh(trunkGeo, barks[k_], L.length);
       L.forEach((id, q) => { const t = top[id], x = x0 + (t % N + 0.5) * CELL, nn = n0 + (((t / N) | 0) + 0.5) * CELL, h = hmax[id], b = base(id), rr = Math.min(0.35, 0.07 + 0.011 * h);
         M.makeScale(rr, b + (h - b) * 0.3, rr); M.setPosition(x - W / 2, gAt(x, nn) * e, nn - Hm / 2); m.setMatrixAt(q, M); });
@@ -325,7 +322,7 @@ async function main() {
   function trunkLook() {  // called with the level-of-detail check, four times a second
     const cp = camera.position, on = veg && state.treeOp > 0, alt = cp.y - gAt(cp.x + W / 2, cp.z + Hm / 2) * state.exag;
     const R = on && crownTiles && alt < TREE_NEAR ? Math.sqrt(TREE_NEAR * TREE_NEAR - alt * alt) : 0;  // the circle on the ground within TREE_NEAR of the camera
-    if (crownMat) { crownMat.opacity = state.treeOp; crownMat.depthWrite = state.treeOp > 0.97; }
+    tuftU.op.value = state.treeOp; tuftU.px.value = renderer.domElement.height;
     if (!crownTiles) return;
     if (R < 20) { if (lastBuild || cutU.r.value) { for (const [, p] of crownTiles) p.then(dropCrowns, () => {}); lastBuild = null; cutU.r.value = 0; dirty = true; } return; }
     const cx = cp.x + W / 2, cn = cp.z + Hm / 2;
@@ -334,7 +331,7 @@ async function main() {
   function vegLook() {
     trunkLook();
     if (!veg) return;
-    canopy.visible = state.treeOp > 0; canopy.material.opacity = state.treeOp; canopy.material.depthWrite = state.treeOp > 0.97;
+    canopy.visible = state.treeOp > 0;
   }
 
   // ---- buildings (house, cabin, barn, long building): roofs from the 2023 lidar surface at 35 cm, resampled on a 25 cm grid turned to line up with
@@ -693,7 +690,7 @@ async function main() {
       camera.position.addScaledVector(vel.slide, dt * 1000); vel.slide.multiplyScalar(k); busy(); } }
   // draw fewer pixels while the view is moving, full sharpness once it stops
   const fullDPR = Math.min(devicePixelRatio, 2), moveDPR = Math.min(fullDPR, 1.25); let lowNow = false;
-  function lowRes(on) { if (on === lowNow || fullDPR <= moveDPR) return; lowNow = on; renderer.setPixelRatio(on ? moveDPR : fullDPR); }
+  function lowRes(on) { if (on === lowNow || fullDPR <= moveDPR) return; lowNow = on; renderer.setPixelRatio(on ? moveDPR : fullDPR); tuftU.px.value = renderer.domElement.height; }
 
   function resize() { const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); pinLayout(); }
   addEventListener("resize", resize); resize();
