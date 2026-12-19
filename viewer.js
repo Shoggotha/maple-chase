@@ -202,215 +202,69 @@ async function main() {
     sky.onBeforeRender = (r, sc, cam) => { const q = cam.position, x = Math.min(W, Math.max(0, q.x + W / 2)), n = Math.min(Hm, Math.max(0, q.z + Hm / 2)), t = Math.min(1, Math.max(0, (110 - (q.y - gAt(x, n) * state.exag)) / 80));
       u.uT.value = t * t * (3 - 2 * t); rot.extractRotation(cam.matrixWorld); u.uInv.value.multiplyMatrices(rot, cam.projectionMatrixInverse); sky.material.uniformsNeedUpdate = true; };
     scene.add(sky); }
-  let veg = null, canopy = null, vegLoading = null;
-  function loadVeg() {
-    if (!vegLoading) vegLoading = buildVeg().catch(err => { vegLoading = null; throw err; });
-    return vegLoading;
-  }
-  async function buildVeg() {
-    if (veg) return;
-    const [cp, colBm] = await Promise.all([get("canopy_1m.png").then(pixels), get("canopy_colour_1m.jpg").then(b => createImageBitmap(b))]);
-    const cc = document.createElement("canvas"); cc.width = colBm.width; cc.height = colBm.height; const cx = cc.getContext("2d"); cx.drawImage(colBm, 0, 0);
-    const cd = cx.getImageData(0, 0, cc.width, cc.height).data, w = cp.w, h = cp.h, B = 3 * CELL; vegCol = { cd, w, h, B };
-    const vid = new Int32Array(w * h).fill(-1), top = [], gnd = [], xs = [], ns = [], colr = []; let nv = 0;
-    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const k = j * w + i, v = cp.d[k * 4] * 256 + cp.d[k * 4 + 1]; if (!v) continue;
-      const x = (i + .5) * B, n = (j + .5) * B; vid[k] = nv++; xs.push(x); ns.push(n); top.push(v / 100); gnd.push(gAt(x, n));
-      colr.push(cd[k * 4] / 255, cd[k * 4 + 1] / 255, cd[k * 4 + 2] / 255); }
-    const H_ = new Float32Array(w * h); for (let k = 0; k < w * h; k++) if (vid[k] >= 0) H_[k] = Math.max(0.1, top[vid[k]] - gnd[vid[k]]);
-    const soft = [0, 1, 2].map(c => { const A = new Float32Array(w * h); for (let k = 0; k < w * h; k++) A[k] = cd[k * 4 + c]; return soften(A, w, h, 2); }), o3 = [0, 0, 0];  // half the photo's own colour at the spot, half the colour round it
-    const sh = tuftShade(H_, w, h, B, 2), pos = new Float32Array(nv * 3), cols = new Uint8Array(nv * 4);
-    for (let k = 0; k < w * h; k++) { const q = vid[k]; if (q < 0) continue; pos[q * 3] = xs[q] - W / 2; pos[q * 3 + 2] = ns[q] - Hm / 2;
-      for (let c = 0; c < 3; c++) o3[c] = (cd[k * 4 + c] + soft[c][k]) / 2; lift(o3, 0); for (let c = 0; c < 3; c++) cols[q * 4 + c] = Math.min(255, o3[c] * sh[k]); cols[q * 4 + 3] = 115; }  // tufts 2.3 m across on a 1.05 m grid
-    const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(pos, 3)); geo.setAttribute("tint", new THREE.BufferAttribute(cols, 4, true));
-    canopy = new THREE.Points(geo, tuftMat(true)); canopy.userData = { top: Float32Array.from(top), gnd: Float32Array.from(gnd) };
-    scene.add(canopy); veg = true; vegHeights(); vegLook(); loadTrunks().catch(() => {});
-  }
-  function vegHeights() {
-    if (!veg) return; const e = state.exag;
-    { const p = canopy.geometry.attributes.position.array, { top, gnd } = canopy.userData; for (let q = 0; q < top.length; q++) p[q * 3 + 1] = top[q] + gnd[q] * (e - 1);
-      canopy.geometry.attributes.position.needsUpdate = true; canopy.geometry.computeBoundingSphere(); }
-  }
-  // ---- the canopy, drawn straight from the 2023 canopy height model (35 cm) ----
-  // Each canopy cell is one tuft of leaves standing at that cell's measured height. There are no tree shapes: a crown looks the
-  // way it does because its cells are at the heights the lidar measured. Where a cell stands above its lowest neighbour, more
-  // tufts run down the crown's side to that neighbour's height, or to the crown's underside if that is higher; the lidar sees
-  // only the top, so those side tufts and the underside (30 % of the tree's height for an evergreen, 50 % for a deciduous tree)
-  // are filled in, not measured. Trunks are filled in too, one under each crown's highest cell.
-  // crowns.py writes tiles/k_c_r.png on the 35 cm tile grid: red is the canopy height in 0.2 m steps, green and the low 4 bits of
-  // blue number the crown within the tile, blue + 128 marks an evergreen (VCGI 2022 tree canopy layer). The colour is the summer
-  // photo over the cell. Within TREE_FULL of the camera every cell is drawn; out to TREE_NEAR, the highest of each 2 x 2 cells;
-  // beyond that, the highest of each 3 x 3 (canopy_1m.png).
-  let crownTiles = null, vegCol = null; const TREE_NEAR = 200, TREE_FULL = 80, cutU = { cam: { value: new THREE.Vector2() }, r: { value: 0 } };
-  let crownMat = null, trunkGeo = null, barks = null, crownBusy = false, lastBuild = null, leafTex = null, cardMat = null, limbMat = null; const TREE_LEAF = 90, LEAF_FINE = 30, tuftU = { px: { value: 600 }, op: { value: 1 } };
-  // Within TREE_LEAF of the camera the tufts give way to leafy twigs (flat cards fixed in the world, not turning to face you), and
-  // limbs join them to their trunk, so you can stand under a tree. The tree slider thins the leaves; what is left stays solid.
-  function leaves() {  // the tuft picture for trees further off: twigs of uneven length spread round a middle, so the outline is ragged
-    if (leafTex) return leafTex; const src = twigs().image, c = document.createElement("canvas"); c.width = c.height = 256; const x = c.getContext("2d"), len = [118, 84, 124, 96, 72, 120, 90, 110, 78];
-    len.forEach((L, q) => { x.save(); x.translate(128, 128); x.rotate(q * 0.7 + (q % 3) * 0.14); x.drawImage(src, 0, 0, 512, 512, -L * 0.42, -L, L * 0.84, L); x.restore(); });
-    leafTex = new THREE.CanvasTexture(c); return leafTex; }
-  let twigTex = null;
-  function twigs() {  if (twigTex) return twigTex;  // two twig pictures side by side, growing upward: broad leaves on the left, needles on the right
-    const c = document.createElement("canvas"); c.width = 1024; c.height = 512; const x = c.getContext("2d"), rnd = rng(77);
-    const twig = (x0, y0, x1, y1, w) => { x.strokeStyle = "rgb(92,80,66)"; x.lineWidth = w; x.lineCap = "round"; x.beginPath(); x.moveTo(x0, y0); x.lineTo(x1, y1); x.stroke(); };
-    const leaf = (px, py, a, len) => { const s = 135 + rnd() * 120 | 0; x.save(); x.translate(px, py); x.rotate(a); x.fillStyle = `rgb(${s},${s},${s})`; x.beginPath(); x.moveTo(0, 0);
-      x.bezierCurveTo(len * 0.25, -len * 0.42, len * 0.7, -len * 0.34, len, 0); x.bezierCurveTo(len * 0.7, len * 0.34, len * 0.25, len * 0.42, 0, 0); x.fill();
-      x.strokeStyle = `rgb(${s - 45},${s - 45},${s - 45})`; x.lineWidth = 1.2; x.beginPath(); x.moveTo(0, 0); x.lineTo(len * 0.9, 0); x.stroke(); x.restore(); };
-    const needles = (x0, y0, x1, y1) => { const L = Math.hypot(x1 - x0, y1 - y0), a = Math.atan2(y1 - y0, x1 - x0); twig(x0, y0, x1, y1, 3);
-      for (let t = 0; t < L; t += 2.2) for (const sd of [-1, 1]) { const s = 120 + rnd() * 125 | 0, b = a + sd * (0.75 + rnd() * 0.35), n = 17 + rnd() * 9, px = x0 + (x1 - x0) * t / L, py = y0 + (y1 - y0) * t / L; x.strokeStyle = `rgb(${s},${s},${s})`; x.lineWidth = 2.6; x.beginPath(); x.moveTo(px, py); x.lineTo(px + Math.cos(b) * n, py + Math.sin(b) * n); x.stroke(); } };
-    for (const nd of [0, 1]) { const cx = 256 + nd * 512; twig(cx, 510, cx, 60, 7);
-      for (let k = 0; k < 19; k++) { const t = k / 19, y = 480 - t * 420, sd = k % 2 ? 1 : -1, len = (nd ? 225 : 190) * Math.sqrt(1 - t * 0.85) * (0.8 + rnd() * 0.25), a = -Math.PI / 2 + sd * (1.15 - t * 0.5 + rnd() * 0.15), ex = cx + Math.cos(a) * len, ey = y + Math.sin(a) * len;
-        if (nd) needles(cx, y, ex, ey); else { twig(cx, y, ex, ey, 3); for (let m = 0; m < 12; m++) { const f = 0.12 + m * 0.08; leaf(cx + (ex - cx) * f, y + (ey - y) * f, a + (m % 2 ? 1 : -1) * (0.5 + rnd() * 0.6), 27 + rnd() * 12); } leaf(ex, ey, a, 34); } }
-      if (nd) needles(cx, 120, cx, 25); else for (const b of [-0.6, 0, 0.6]) leaf(cx, 66, -Math.PI / 2 + b, 48); }
-    twigTex = new THREE.CanvasTexture(c); twigTex.anisotropy = 4; return twigTex; }
-  function barkTex() { const c = document.createElement("canvas"); c.width = 128; c.height = 512; const x = c.getContext("2d"), rnd = rng(5); x.fillStyle = "#c9c9c9"; x.fillRect(0, 0, 128, 512);
-    for (let q = 0; q < 900; q++) { const s = 90 + rnd() * 165 | 0; x.fillStyle = `rgba(${s},${s},${s},.5)`; x.fillRect(rnd() * 128, rnd() * 512, 1.5 + rnd() * 4, 14 + rnd() * 50); }
-    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2, 5); t.encoding = THREE.sRGBEncoding; return t; }
-  function tuftMat(far) {
-    return new THREE.ShaderMaterial({ uniforms: { tex: { value: leaves() }, uPx: tuftU.px, uOp: tuftU.op, uCam: cutU.cam, uR: cutU.r },
-      vertexShader: `attribute vec4 tint; uniform float uPx; uniform float uOp; uniform vec2 uCam; uniform float uR; varying vec3 vC; varying vec2 vRot;
-        void main() { vC = pow(tint.rgb, vec3(2.2)); float f = fract(dot(position.xz, vec2(0.731, 1.117)) + position.y * 0.377), a = f * 6.2832; vRot = vec2(cos(a), sin(a));
-          vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv;
-          gl_PointSize = max(1.5, tint.a * 5.1 * projectionMatrix[1][1] * uPx * 0.5 / (projectionMatrix[3][3] == 1.0 ? 1.0 : max(0.5, -mv.z)));
-          if (fract(f * 37.0) > uOp) gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
-          ${far ? "if (distance(position.xz, uCam) < uR) gl_Position = vec4(0.0, 0.0, 2.0, 1.0);" : ""} }`,
-      fragmentShader: `uniform sampler2D tex; varying vec3 vC; varying vec2 vRot;
-        void main() { vec2 p = gl_PointCoord - 0.5; vec4 t = texture2D(tex, vec2(p.x * vRot.x - p.y * vRot.y, p.x * vRot.y + p.y * vRot.x) + 0.5); if (t.a < 0.45) discard;
-          gl_FragColor = vec4(vC * t.r * 1.4, 1.0);
+  // ---- trees: stacked leafy disks ----
+  // trees.bin (trees.py): 48 bytes a tree, cut out of the 2023 canopy height model (35 cm). Each tree is three disks (a hardwood), four
+  // (an evergreen) or one (a bush), and each disk's outline is the crown's own outline at that height, in 9 directions. The highest
+  // disk ends at the measured treetop. Hardwood disks are drawn as rounded domes and evergreen ones as drooping skirts; that
+  // curve, the leafy edge and the trunks are for looks, since the lidar only gives the top of the canopy.
+  // In the 179 m squares near the camera the disks carry the summer photo shaded by the canopy's relief (tiles/t_c_r.jpg).
+  // Squares further off use one simpler shape a tree, with the same texture at 1 m (trees_1m.jpg).
+  let veg = false, vegLoading = null, treeData = null, nearMat = null, farMat = null; const TREE_NEAR = 110, TREE_HIGH = 260, SIDES = 9;
+  const treeU = { uE: { value: 1 }, uOp: { value: 1 }, leaf: { value: null } }, squares = new Map();
+  function loadVeg() { if (!vegLoading) vegLoading = buildVeg().catch(err => { vegLoading = null; throw err; }); return vegLoading; }
+  function leafTile() {  // a repeating picture of leaves with gaps between them
+    const c = document.createElement("canvas"); c.width = c.height = 512; const x = c.getContext("2d"), r = rng(9);
+    for (let q = 0; q < 1700; q++) { const s = 105 + r() * 150 | 0, px = r() * 512, py = r() * 512, a = r() * 6.3, L = 9 + r() * 10; x.fillStyle = `rgba(${s},${s},${s},${0.55 + 0.45 * r()})`;
+      for (const ox of [-512, 0, 512]) for (const oy of [-512, 0, 512]) { if (px + ox < -30 || px + ox > 542 || py + oy < -30 || py + oy > 542) continue; x.beginPath(); x.ellipse(px + ox, py + oy, L, L * 0.5, a, 0, 7); x.fill(); } }
+    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4; return t; }
+  function treeMat(near) {
+    return new THREE.ShaderMaterial({ side: THREE.DoubleSide, uniforms: { ...treeU, tex: { value: null }, o0: { value: new THREE.Vector2() } },
+      vertexShader: `attribute float gy; attribute vec4 info; attribute vec3 tint; uniform float uE; varying vec3 vP, vN, vC; varying vec4 vI;
+        void main() { vP = position; vN = normal; vI = info; vC = pow(tint, vec3(2.2)); gl_Position = projectionMatrix * viewMatrix * vec4(position.x, position.y + gy * uE, position.z, 1.0); }`,
+      fragmentShader: `uniform sampler2D tex, leaf; uniform vec2 o0; uniform float uOp; varying vec3 vP, vN, vC; varying vec4 vI;
+        void main() {
+          if (uOp < 0.99 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) > uOp) discard;  // the slider: an even sieve, so nothing needs sorting
+          vec3 n = normalize(gl_FrontFacing ? vN : -vN); float sun = max(0.0, dot(n, vec3(-0.46, 0.79, 0.40)));
+          if (vI.w > 0.5) { float b = 0.75 + 0.25 * sin(atan(vN.z, vN.x) * 9.0 + sin(vP.y * 1.7) * 1.5) * sin(vP.y * 3.1 + vP.x); gl_FragColor = vec4(vC * b * (0.45 + 0.8 * sun), 1.0); }
+          else {
+            ${near ? `vec3 an = abs(vN); vec2 q = an.y > 0.55 ? vP.xz : an.x > an.z ? vP.zy : vP.xy; vec4 l = texture2D(leaf, q * 0.4 + vI.y * vec2(0.37, 0.71));
+            if (l.a < 0.3 + 0.5 * smoothstep(0.45, 1.0, vI.x)) discard; vec3 c = mix(pow(texture2D(tex, (vP.xz - o0) / ${TM.toFixed(1)}).rgb, vec3(2.2)), vC, 0.15) * (0.5 + 0.85 * l.r);` : `vec3 c = mix(pow(texture2D(tex, (vP.xz - o0) / vec2(1264.2, 2308.95)).rgb, vec3(2.2)), vC, 0.15) * 1.05;`}
+            float s = (gl_FrontFacing ? 0.5 + 0.75 * sun : 0.42) * ${near ? "mix(0.58, 1.12, vI.y) * mix(0.82, 1.1, vI.x)" : "mix(1.15, 0.6, vI.x * vI.x)"}; gl_FragColor = vec4(c * s, 1.0); }
           #include <encodings_fragment>
         }` }); }
-  function twigMat() {
-    return new THREE.ShaderMaterial({ side: THREE.DoubleSide, uniforms: { tex: { value: twigs() }, uOp: tuftU.op },
-      vertexShader: `attribute vec4 tint; varying vec3 vC; varying vec2 vUv; varying float vH, vD;
-        void main() { vC = pow(tint.rgb, vec3(2.2)); vH = tint.a; vUv = uv; vec4 mv = modelViewMatrix * vec4(position, 1.0); vD = -mv.z; gl_Position = projectionMatrix * mv; }`,
-      fragmentShader: `uniform sampler2D tex; uniform float uOp; varying vec3 vC; varying vec2 vUv; varying float vH, vD;
-        void main() { if (vH > uOp || vD < 1.0) discard; vec4 t = texture2D(tex, vUv); vec2 d = fwidth(vUv) * vec2(1024.0, 512.0); if (t.a * (1.0 + 0.3 * max(0.0, log2(max(d.x, d.y)))) < 0.5) discard;
-          gl_FragColor = vec4(vC * min(1.0, t.r / max(t.a, 0.4)) * 1.4, 1.0);
-          #include <encodings_fragment>
-        }`, extensions: { derivatives: true } }); }
-  function soften(A, w, h, r) {  // box average
-    const S1 = new Float32Array(w * h), S = new Float32Array(w * h), n = 2 * r + 1, cl = (v, m) => v < 0 ? 0 : v > m ? m : v;
-    for (let j = 0; j < h; j++) { let s = 0; for (let k = -r; k <= r; k++) s += A[j * w + cl(k, w - 1)]; for (let i = 0; i < w; i++) { S1[j * w + i] = s / n; s += A[j * w + cl(i + r + 1, w - 1)] - A[j * w + cl(i - r, w - 1)]; } }
-    for (let i = 0; i < w; i++) { let s = 0; for (let k = -r; k <= r; k++) s += S1[cl(k, h - 1) * w + i]; for (let j = 0; j < h; j++) { S[j * w + i] = s / n; s += S1[cl(j + r + 1, h - 1) * w + i] - S1[cl(j - r, h - 1) * w + i]; } }
-    return S; }
-  function lift(o, q) {  // the photo's blue cast in shade taken out of the leaves, and its black tree shadows brought up to a dark leaf green
-    o[q + 2] = Math.min(o[q + 2], o[q + 1] * 0.78); o[q] = Math.max(o[q], o[q + 1] * 0.68); const l = 0.3 * o[q] + 0.59 * o[q + 1] + 0.11 * o[q + 2]; if (l >= 75) return; const t = (75 - l) / 75 * 0.7; o[q] += (60 - o[q]) * t; o[q + 1] += (80 - o[q + 1]) * t; o[q + 2] += (45 - o[q + 2]) * t; }
-  function tuftShade(H, w, h, cell, r) {  // light on each cell from the slope of the canopy round it, darker where it sits below its neighbours
-    const S = soften(H, w, h, r), out = new Float32Array(w * h), cl = (v, m) => v < 0 ? 0 : v > m ? m : v;
-    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const q = j * w + i; if (!H[q]) continue;
-      const gx = (S[j * w + cl(i + 1, w - 1)] - S[j * w + cl(i - 1, w - 1)]) / (2 * cell), gz = (S[cl(j + 1, h - 1) * w + i] - S[cl(j - 1, h - 1) * w + i]) / (2 * cell);
-      const l = Math.max(0, (0.54 * gx + 0.65 + 0.54 * gz) / Math.sqrt(1 + gx * gx + gz * gz)); out[q] = (0.72 + 0.5 * l) * (1 + Math.max(-0.45, Math.min(0.12, (H[q] - S[q]) * 0.07))); }
-    return out; }
-  function filled(H, N, r) {  // the canopy's outer surface: gaps narrower than 2r+1 cells closed (highest, then lowest, in a square window). Only used to find crown sides
-    const pass = (A, f, sx, sy) => { const O = new Float32Array(N * N); for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { let v = A[j * N + i]; for (let k = -r; k <= r; k++) { const a = i + k * sx, b = j + k * sy; if (a >= 0 && b >= 0 && a < N && b < N) v = f(v, A[b * N + a]); } O[j * N + i] = v; } return O; };
-    const hi = (a, b) => a > b ? a : b, lo = (a, b) => a < b ? a : b; return pass(pass(pass(pass(H, hi, 1, 0), hi, 0, 1), lo, 1, 0), lo, 0, 1); }
-  async function loadTrunks() {
-    if (crownTiles) return; crownTiles = new Map(); crownMat = tuftMat(false); cardMat = twigMat(); limbMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-    trunkGeo = new THREE.CylinderGeometry(0.4, 1, 1, 8, 1, true); trunkGeo.translate(0, 0.5, 0);
-    const lin = h => new THREE.Color(h).convertSRGBToLinear();
-    const bt = barkTex(); barks = [new THREE.MeshLambertMaterial({ color: lin(0x8a8176), map: bt }), new THREE.MeshLambertMaterial({ color: lin(0x66523f), map: bt })];  // deciduous grey bark, evergreen brown bark
-    trunkLook();
+  function treeMesh(list, near, x0, n0) {  // the trees at the given offsets in trees.bin, as one mesh
+    const dv = treeData, P = [], G = [], I = [], C = [], X = [], bend = q => { const v = Math.sin(q * 127.1) * 43758.5453; return v - Math.floor(v); };
+    const v3_ = (x, y, z, g, a, b, w, c) => { P.push(x, y, z); G.push(g); I.push(a * 255, b * 255, 0, w * 255); C.push(c[0], c[1], c[2]); };
+    const S = near ? SIDES : 5, HARD = near ? [[0.58, 0.68], [1, 0.02]] : [[0.6, 0.72], [1, 0.05]], EVER = near ? [[0.5, 0.5], [1, -0.04]] : [[1, 0]];
+    for (const o of list) { const x = dv.getUint16(o, true) / 25, n = Hm - dv.getUint16(o + 2, true) / 25, h = dv.getUint16(o + 4, true) / 100, b = dv.getUint16(o + 6, true) / 100, kk = dv.getUint8(o + 8), ev = kk >> 4, K = kk & 15, c = [dv.getUint8(o + 9), dv.getUint8(o + 10), dv.getUint8(o + 11)], g = gAt(x, n), X0 = x - W / 2, Z0 = n - Hm / 2, KN = near ? K : 1, D = (h - b) / KN, rings = ev ? EVER : HARD;
+      for (let k = 0; k < KN; k++) { const v0 = P.length / 3, lv = (k + 1) / KN, z = b + D * k; v3_(X0, z + D * (k === KN - 1 ? 1 : 1.12), Z0, g, 0, lv, 0, c);
+        for (const [f, up] of rings) for (let s = 0; s < S; s++) { const a = s / S * 2 * Math.PI, sr = s / S * SIDES, i0 = Math.floor(sr), w = sr - i0, rr = (dv.getUint8(o + 12 + k * SIDES + i0 % SIDES) * (1 - w) + dv.getUint8(o + 12 + k * SIDES + (i0 + 1) % SIDES) * w) / 20, j = 1 + (bend(o + s * 3 + k * 31) - 0.5) * (near ? 0.34 : 0.2);
+          v3_(X0 + Math.cos(a) * rr * f * j * 1.05, z + D * (up + (bend(o + s * 7 + k * 17 + f * 5) - 0.5) * 0.22), Z0 + Math.sin(a) * rr * f * j * 1.05, g, f, lv, 0, c); }
+        for (let s = 0; s < S; s++) { const t = (s + 1) % S; X.push(v0, v0 + 1 + t, v0 + 1 + s); for (let r = 1; r < rings.length; r++) { const p = v0 + 1 + (r - 1) * S, q = p + S; X.push(p + s, p + t, q + t, p + s, q + t, q + s); } } }
+      if (near && h > 4) { const v0 = P.length / 3, r = Math.min(0.32, 0.06 + 0.01 * h), bk = ev ? [92, 74, 58] : [122, 114, 104], topY = b + (h - b) * 0.6; for (const [y, w] of [[-0.6, 1.25], [1.2, 1], [topY, 0.45]]) for (let s = 0; s < 6; s++) v3_(X0 + Math.cos(s * 1.0472) * r * w, y, Z0 + Math.sin(s * 1.0472) * r * w, g, 0, 0.5, 1, bk);
+        for (const r_ of [0, 6]) for (let s = 0; s < 6; s++) { const p = v0 + r_ + s, q = v0 + r_ + (s + 1) % 6; X.push(p, p + 6, q, q, p + 6, q + 6); } } }
+    const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute(P, 3)); geo.setIndex(X); geo.computeVertexNormals();
+    geo.setAttribute("gy", new THREE.Float32BufferAttribute(G, 1)); geo.setAttribute("info", new THREE.Uint8BufferAttribute(I, 4, true)); geo.setAttribute("tint", new THREE.Uint8BufferAttribute(C, 3, true));
+    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(x0 + TM / 2 - W / 2, 200, n0 + TM / 2 - Hm / 2), 420); return new THREE.Mesh(geo, near ? nearMat : farMat); }
+  async function buildVeg() {
+    if (veg) return; treeData = new DataView(await (await get("trees.bin")).arrayBuffer()); treeU.leaf.value = leafTile();
+    const whole = await createImageBitmap(await get("trees_1m.jpg")), wc = document.createElement("canvas"); wc.width = whole.width; wc.height = whole.height; wc.getContext("2d").drawImage(whole, 0, 0); const wt = new THREE.CanvasTexture(wc); wt.flipY = false; wt.generateMipmaps = true; nearMat = treeMat(true); farMat = treeMat(false); farMat.uniforms.tex.value = wt; farMat.uniforms.o0.value.set(-W / 2, -Hm / 2);
+    for (let o = 0; o < treeData.byteLength; o += 48) { const c = (treeData.getUint16(o, true) / 25 / TM) | 0, r = ((Hm - treeData.getUint16(o + 2, true) / 25) / TM) | 0, key = c + "_" + r; if (!squares.has(key)) squares.set(key, { c, r, list: [], far: null, near: null, busy: false }); squares.get(key).list.push(o); }
+    for (const q of squares.values()) { q.far = treeMesh(q.list, false, q.c * TM, q.r * TM); scene.add(q.far); }
+    veg = true; vegHeights(); vegLook();
   }
-  async function crownTile(c, r) {  // one tile's canopy: heights, crown numbers, shade, colours, and each crown's highest cell and type
-    const key = c + "_" + r; if (crownTiles.has(key)) return crownTiles.get(key);
-    const p = (async () => {
-      const [kb, ub] = await Promise.all([get(`tiles/k_${c}_${r}.png`), get(`tiles/u_${c}_${r}.jpg`)]);
-      const k = await pixels(kb), u = await pixels(ub), N = TP, n = N * N, H = new Float32Array(n), ID = new Uint16Array(n);
-      let most = 0; for (let q = 0; q < n; q++) { const R_ = k.d[q * 4]; if (!R_) continue; H[q] = R_ * 0.2; ID[q] = k.d[q * 4 + 1] | ((k.d[q * 4 + 2] & 15) << 8); if (ID[q] > most) most = ID[q]; }
-      const hmax = new Float32Array(most + 1), top = new Int32Array(most + 1).fill(-1), ev = new Uint8Array(most + 1);
-      for (let q = 0; q < n; q++) { const id = ID[q]; if (!id) continue; if (H[q] > hmax[id]) { hmax[id] = H[q]; top[id] = q; } ev[id] = k.d[q * 4 + 2] >> 7; }
-      // a crown's leaves take 60 % of the crown's own average colour (its lit cells count most) and 40 % of the photo at the cell
-      const sum = new Float64Array((most + 1) * 4), col = new Float32Array(n * 4);
-      for (let q = 0; q < n; q++) { const id = ID[q]; if (!id) continue; const a = u.d[q * 4], b = u.d[q * 4 + 1], d = u.d[q * 4 + 2], w = (a + b + d) ** 2; sum[id * 4] += a * w; sum[id * 4 + 1] += b * w; sum[id * 4 + 2] += d * w; sum[id * 4 + 3] += w; }
-      for (let q = 0; q < n; q++) { const id = ID[q]; if (!id) continue; for (let c = 0; c < 3; c++) col[q * 4 + c] = 0.6 * sum[id * 4 + c] / Math.max(1, sum[id * 4 + 3]) + 0.4 * u.d[q * 4 + c]; lift(col, q * 4); }
-      return { c, r, N, H, F: filled(H, N, 2), ID, col, sh: tuftShade(H, N, N, CELL, 4), hmax, top, ev, most, parts: null };
-    })();
-    crownTiles.set(key, p); p.catch(() => crownTiles.delete(key)); return p;
-  }
-  function buildCrowns(T, cx, cn, R, LR) {  // the canopy of tile T within R of (cx, cn) in map metres, as leafy twigs within LR
-    const { N, H, F, ID, col, sh, hmax, ev, top } = T, x0 = T.c * TM, n0 = T.r * TM, e = state.exag, base = id => hmax[id] * (ev[id] ? 0.3 : 0.5);
-    let pos = new Float32Array(3e5), tint = new Uint8Array(4e5), nv = 0;
-    const put = (q, i, j, y, k, size) => { if ((nv + 1) * 3 > pos.length) { const a = new Float32Array(pos.length * 2); a.set(pos); pos = a; const b = new Uint8Array(tint.length * 2); b.set(tint); tint = b; }
-      pos[nv * 3] = x0 + (i + 0.5) * CELL - W / 2; pos[nv * 3 + 1] = y; pos[nv * 3 + 2] = n0 + (j + 0.5) * CELL - Hm / 2;
-      for (let c = 0; c < 3; c++) tint[nv * 4 + c] = Math.min(255, col[q * 4 + c] * k); tint[nv * 4 + 3] = size * 50; nv++; };
-    // leafy twigs: base, direction and spread of each card
-    let cp = new Float32Array(12 * 4096), ct = new Uint8Array(16 * 4096), cu = new Float32Array(8 * 4096), nc = 0; const spots = new Map(), bush = [];
-    const grow = () => { const g2 = (A, C_) => { const a = new C_(A.length * 2); a.set(A); return a; }; cp = g2(cp, Float32Array); ct = g2(ct, Uint8Array); cu = g2(cu, Float32Array); };
-    const card = (q, i, j, y, k, size, s, fold) => {  // fold: creased along the twig, so it never shows as a flat sliver
-      const r1 = s * 0.6180340 % 1, r2 = s * 0.7548777 % 1, r3 = s * 0.5698403 % 1, r4 = s * 0.3819660 % 1, id = ID[q], t = top[id], yaw = Math.atan2(j - ((t / N) | 0), i - t % N) + (r1 - 0.5) * 2.4, dip = (ev[id] ? -0.35 : -0.15) + (r2 - 0.5) * 0.9, roll = (r3 - 0.5) * 2.2;
-      const ax = Math.cos(yaw) * Math.cos(dip), ay = Math.sin(dip), az = Math.sin(yaw) * Math.cos(dip), hx = -Math.sin(yaw), hz = Math.cos(yaw), ux = -Math.cos(yaw) * Math.sin(dip), uy = Math.cos(dip), uz = -Math.sin(yaw) * Math.sin(dip);
-      const cr = Math.cos(roll), sr = Math.sin(roll), bx = hx * cr + ux * sr, by = uy * sr, bz = hz * cr + uz * sr, nx = ux * cr - hx * sr, ny = uy * cr, nz = uz * cr - hz * sr, X = x0 + (i + 0.5) * CELL - W / 2, Z = n0 + (j + 0.5) * CELL - Hm / 2, hs = size / 2, kk = k * (0.85 + 0.3 * r4);
-      for (const [l, r] of fold ? [[-1, 0], [0, 1]] : [[-1, 1]]) { if ((nc + 1) * 12 > cp.length) grow();
-        for (let v = 0; v < 4; v++) { const a = v & 2 ? hs : -hs, u_ = v & 1 ? r : l, b = u_ * hs * (fold ? 0.85 : 1), f = fold ? Math.abs(u_) * hs * -0.55 : 0, o = nc * 4 + v; cp[o * 3] = X + ax * a + bx * b + nx * f; cp[o * 3 + 1] = y + ay * a + by * b + ny * f; cp[o * 3 + 2] = Z + az * a + bz * b + nz * f;
-          for (let c = 0; c < 3; c++) ct[o * 4 + c] = Math.min(255, col[q * 4 + c] * kk); ct[o * 4 + 3] = r4 * 254; cu[o * 2] = (ev[id] ? 0.502 : 0.002) + (u_ + 1) * 0.248; cu[o * 2 + 1] = v & 2 ? 0.998 : 0.002; }
-        nc++; } };
-    for (let J = 0; J < N; J += 2) for (let I = 0; I < N; I += 2) {
-      const dd = Math.hypot(x0 + (I + 1) * CELL - cx, n0 + (J + 1) * CELL - cn); if (dd > R) continue;
-      const leafy = dd < LR, full = dd < (LR ? LEAF_FINE : TREE_FULL), st = full ? 1 : 2; let hq = -1;
-      if (!full) { for (const q of [J * N + I, J * N + I + 1, J * N + N + I, J * N + N + I + 1]) if (H[q] && (hq < 0 || H[q] > H[hq])) hq = q; if (hq < 0) continue; }
-      for (let s = 0; s < (full ? 4 : 1); s++) { const q = full ? (J + (s >> 1)) * N + I + (s & 1) : hq; if (!H[q]) continue;
-        const i = q % N, j = (q / N) | 0, id = ID[q], h = H[q], g = gAt(x0 + (i + 0.5) * CELL, n0 + (j + 0.5) * CELL) * e, size = full ? 1.0 : 1.7, step = full ? 0.5 : 0.9;
-        const k = (h <= 5 ? Math.max(0.85, sh[q]) : sh[q]) * (ev[id] ? 0.93 : 1), bs = base(id);
-        // a return from inside a crown, through a gap in its leaves: too low for the crown, too high for a bush
-        if (h > 5 && h < bs && F[q] - h > 2.5) continue;
-        const add = leafy ? (a, b_, y, kk, m) => card(q, a, b_, y, kk, full ? (ev[id] ? 1.0 : 0.85) : 1.75, q * 3 + m * 101, full) : (a, b_, y, kk) => put(q, a, b_, y, kk, size * 1.1);
-        if (leafy) { add(i, j, g + h - 0.15, k, 0); if (h <= 5) { if (full) bush.push(q); } else if (dd < 60) { const sk = id * 65536 + (j >> 3) * 256 + (i >> 3), o = spots.get(sk); if (!o) spots.set(sk, [q, q]); else { if (H[q] > H[o[0]]) o[0] = q; if (h < H[o[1]]) o[1] = q; } } } else put(q, i, j, g + h, k, size);
-        if (h <= 5) { let m = 0; for (let y = h - step; y > 0.4; y -= step) { m++; const a1 = (q * 7 + m * 13) % 17 / 17 - 0.5, a2 = (q * 11 + m * 5) % 19 / 19 - 0.5; if (full && (q + m) % 2) continue; add(i + a1 * 2 * st, j + a2 * 2 * st, g + y, k * Math.max(0.75, 1 - 0.06 * (h - y)), m); } continue; }  // bushes and saplings: leaves down to the ground
-        let low = F[q]; if (i >= st) low = Math.min(low, F[q - st]); if (i < N - st) low = Math.min(low, F[q + st]); if (j >= st) low = Math.min(low, F[q - st * N]); if (j < N - st) low = Math.min(low, F[q + st * N]);
-        const b = base(id), t = top[id], ti = t % N, tj = (t / N) | 0; low = Math.max(low, b); let m = 0;
-        for (let y = h - step; y > low; y -= step) { m++; const f = (h - y) / Math.max(1, h - b), w = 0.5 * f * f, a1 = (q * 7 + m * 13) % 17 / 17 - 0.5, a2 = (q * 11 + m * 5) % 19 / 19 - 0.5;  // the side leans in toward the crown's middle as it goes down
-          add(i + (ti - i) * w + a1 * 2 * st, j + (tj - j) * w + a2 * 2 * st, g + y, k * Math.max(0.6, 1 - 0.035 * (h - y)) * (1 + 0.25 * a1), m); } } }
-    if (!nv && !nc) return null;
-    const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(pos.slice(0, nv * 3), 3)); geo.setAttribute("tint", new THREE.BufferAttribute(tint.slice(0, nv * 4), 4, true)); geo.computeBoundingSphere();
-    const parts = [], M = new THREE.Matrix4(), tr = [[], []];
-    if (nv) parts.push(new THREE.Points(geo, crownMat));
-    if (nc) { const cg = new THREE.BufferGeometry(), ix = new Uint32Array(nc * 6); for (let c = 0; c < nc; c++) ix.set([c * 4, c * 4 + 1, c * 4 + 2, c * 4 + 2, c * 4 + 1, c * 4 + 3], c * 6);
-      cg.setAttribute("position", new THREE.BufferAttribute(cp.slice(0, nc * 12), 3)); cg.setAttribute("tint", new THREE.BufferAttribute(ct.slice(0, nc * 16), 4, true)); cg.setAttribute("uv", new THREE.BufferAttribute(cu.slice(0, nc * 8), 2)); cg.setIndex(new THREE.BufferAttribute(ix, 1)); cg.computeBoundingSphere(); parts.push(new THREE.Mesh(cg, cardMat));
-      // limbs: one to the highest twig in each 2.8 m square of a crown, and one to its lowest where that hangs 3 m or more below
-      const lp = [], lc = [], li = [], tint2 = [[0.095, 0.083, 0.07], [0.05, 0.033, 0.022]];
-      const limb = (a, b, ra, rb, c) => { const o = lp.length / 3, L = Math.hypot(b[0] - a[0], b[2] - a[2]) || 1, w_ = ((o * 7) % 11 / 11 - 0.5) * 0.35 * Math.min(L, 3), mid = [a[0] + (b[0] - a[0]) * 0.5 - (b[2] - a[2]) / L * w_, a[1] + (b[1] - a[1]) * (0.35 + (o * 5) % 7 * 0.05), a[2] + (b[2] - a[2]) * 0.5 + (b[0] - a[0]) / L * w_], sx = -(b[2] - a[2]) / L, sz = (b[0] - a[0]) / L;
-        for (const [p, r] of [[a, ra], [mid, (ra + rb) * 0.45], [b, rb]]) for (const [f, u_] of [[-0.87, -0.5], [0.87, -0.5], [0, 1]]) { lp.push(p[0] + sx * f * r, p[1] + u_ * r, p[2] + sz * f * r); lc.push(...c); }
-        for (const s of [0, 3]) for (let m = 0; m < 3; m++) { const u0 = o + s + m, u1 = o + s + (m + 1) % 3; li.push(u0, u1, u0 + 3, u1, u1 + 3, u0 + 3); } };
-      for (const two of spots.values()) for (const q of H[two[0]] - H[two[1]] > 3 ? two : [two[0]]) { const id = ID[q], t = top[id], i = q % N, j = (q / N) | 0, at = (i_, j_) => [x0 + (i_ + 0.5) * CELL, n0 + (j_ + 0.5) * CELL], [x, n] = at(i, j), [tx, tn] = at(t % N, (t / N) | 0), h = H[q], end = [x - W / 2, gAt(x, n) * e + h - 0.2, n - Hm / 2];
-        if (hmax[id] <= 4) continue; const d = Math.hypot(x - tx, n - tn); if (d < 0.5) continue; const hs = Math.max(Math.min(base(id) * 0.85, h - 0.5), Math.min(h - 0.5 - d * (ev[id] ? 0.1 : 0.9), hmax[id] * 0.75));
-        limb([tx - W / 2, gAt(tx, tn) * e + hs, tn - Hm / 2], end, Math.min(0.09, 0.025 + d * 0.014), 0.012, tint2[ev[id]]); }
-      for (const q of bush) { const i = q % N, j = (q / N) | 0, x = x0 + (i + 0.5) * CELL, n = n0 + (j + 0.5) * CELL, bx = x0 + ((i >> 2) * 4 + 2) * CELL, bn = n0 + ((j >> 2) * 4 + 2) * CELL;  // a bush: stems from one spot on the ground in each 1.4 m square, one to each of its cells
-        limb([bx - W / 2, gAt(bx, bn) * e - 0.1, bn - Hm / 2], [x - W / 2, gAt(x, n) * e + H[q] - 0.15, n - Hm / 2], 0.012 + H[q] * 0.005, 0.006, tint2[ev[ID[q]]]); }
-      if (li.length) { const lg = new THREE.BufferGeometry(); lg.setAttribute("position", new THREE.Float32BufferAttribute(lp, 3)); lg.setAttribute("color", new THREE.Float32BufferAttribute(lc, 3)); lg.setIndex(li); lg.computeVertexNormals(); lg.computeBoundingSphere(); parts.push(new THREE.Mesh(lg, limbMat)); } }
-    for (let id = 1; id <= T.most; id++) { const t = top[id]; if (t >= 0 && hmax[id] > (4) && Math.hypot(x0 + (t % N + 0.5) * CELL - cx, n0 + (((t / N) | 0) + 0.5) * CELL - cn) < R) tr[ev[id]].push(id); }
-    tr.forEach((L, k_) => { if (!L.length) return; const m = new THREE.InstancedMesh(trunkGeo, barks[k_], L.length);
-      L.forEach((id, q) => { const t = top[id], x = x0 + (t % N + 0.5) * CELL, nn = n0 + (((t / N) | 0) + 0.5) * CELL, h = hmax[id], b = base(id), rr = Math.min(0.35, 0.07 + 0.011 * h);
-        M.makeScale(rr, b + (h - b) * 0.6 + 0.5, rr); M.setPosition(x - W / 2, gAt(x, nn) * e - 0.5, nn - Hm / 2);  // half a metre in the ground, for slopes
-        m.setMatrixAt(q, M); });
-      m.instanceMatrix.needsUpdate = true; m.frustumCulled = false; parts.push(m); });
-    return parts;
-  }
-  function dropCrowns(T) { if (!T.parts) return; for (const p of T.parts) { scene.remove(p); if (p.isInstancedMesh) p.dispose(); else p.geometry.dispose(); } T.parts = null; }
-  function trunkHeights() { lastBuild = null; trunkLook(); }  // hills stretched: rebuild on the new ground
-  async function rebuildCrowns(cx, cn, R, LR = 0) {
-    crownBusy = true;
-    try {
-      const need = []; for (const t of TL.tiles) { const dx = Math.max(0, Math.abs(cx - (t.c + 0.5) * TM) - TM / 2), dz = Math.max(0, Math.abs(cn - (t.r + 0.5) * TM) - TM / 2); if (Math.hypot(dx, dz) < R + 15) need.push(t); }
-      const tiles_ = (await Promise.all(need.map(t => crownTile(t.c, t.r).catch(() => null)))).filter(Boolean);
-      for (const [, p] of crownTiles) { const T = await p.catch(() => null); if (T && !tiles_.includes(T)) dropCrowns(T); }
-      for (const T of tiles_) { const parts = buildCrowns(T, cx, cn, R, LR); dropCrowns(T); T.parts = parts; if (parts) for (const p_ of parts) scene.add(p_); }
-      if (crownTiles.size > 12) for (const [k_, p] of crownTiles) { const T = await p.catch(() => null); if (!T || !T.parts) crownTiles.delete(k_); if (crownTiles.size <= 9) break; }
-      lastBuild = { cx, cn, R, LR, e: state.exag }; cutU.r.value = R; cutU.cam.value.set(cx - W / 2, cn - Hm / 2); dirty = true;
-    } finally { crownBusy = false; }
-  }
-  function trunkLook() {  // called with the level-of-detail check, four times a second
-    const cp = camera.position, on = veg && state.treeOp > 0, alt = cp.y - gAt(cp.x + W / 2, cp.z + Hm / 2) * state.exag;
-    const R = on && crownTiles && alt < TREE_NEAR ? Math.sqrt(TREE_NEAR * TREE_NEAR - alt * alt) : 0;  // the circle on the ground within TREE_NEAR of the camera
-    tuftU.op.value = state.treeOp; tuftU.px.value = renderer.domElement.height;
-    if (!crownTiles) return;
-    if (R < 20) { if (lastBuild || cutU.r.value) { for (const [, p] of crownTiles) p.then(dropCrowns, () => {}); lastBuild = null; cutU.r.value = 0; dirty = true; } return; }
-    const cx = cp.x + W / 2, cn = cp.z + Hm / 2, LR = alt < TREE_LEAF ? Math.sqrt(TREE_LEAF * TREE_LEAF - Math.max(0, alt) ** 2) : 0, far = LR ? 12 : 25;  // leafy twigs near you when you are low enough to see them
-    if (!crownBusy && (!lastBuild || Math.hypot(cx - lastBuild.cx, cn - lastBuild.cn) > far || Math.abs(LR - lastBuild.LR) > 8 || Math.abs(R - lastBuild.R) > 25 || lastBuild.e !== state.exag)) rebuildCrowns(cx, cn, R, LR);
-  }
-  function vegLook() {
-    trunkLook();
-    if (!veg) return;
-    canopy.visible = state.treeOp > 0;
-  }
+  async function nearSquare(q) { q.busy = true;
+    try { const bm = await createImageBitmap(await get(`tiles/t_${q.c}_${q.r}.jpg`)), cv = document.createElement("canvas"); cv.width = cv.height = TP; cv.getContext("2d").drawImage(bm, 0, 0); const t = new THREE.CanvasTexture(cv); t.flipY = false; t.anisotropy = 4;
+      q.near = treeMesh(q.list, true, q.c * TM, q.r * TM); q.near.material = nearMat.clone(); Object.assign(q.near.material.uniforms, treeU); q.near.material.uniforms.tex = { value: t }; q.near.material.uniforms.o0 = { value: new THREE.Vector2(q.c * TM - W / 2, q.r * TM - Hm / 2) }; q.near.visible = false; scene.add(q.near); dirty = true; trunkLook(); }
+    catch (err) { q.failed = performance.now(); } finally { q.busy = false; } }
+  function trunkLook() {  // called with the level-of-detail check, four times a second: which squares get their full trees
+    if (!veg) return; const on = state.treeOp > 0, cp = camera.position, x = cp.x + W / 2, n = cp.z + Hm / 2, low = cp.y - gAt(Math.min(W, Math.max(0, x)), Math.min(Hm, Math.max(0, n))) * state.exag < TREE_HIGH; let started = false;
+    for (const q of squares.values()) { const d = Math.hypot(Math.max(0, Math.abs(x - (q.c + 0.5) * TM) - TM / 2), Math.max(0, Math.abs(n - (q.r + 0.5) * TM) - TM / 2)), want = on && low && d < TREE_NEAR;
+      if (want && !q.near && !q.busy && !started && !(q.failed && performance.now() - q.failed < 10000)) { started = true; nearSquare(q); }  // one square at a time, so moving stays smooth
+      if (q.near && d > TREE_NEAR * 3) { scene.remove(q.near); q.near.geometry.dispose(); q.near.material.uniforms.tex.value.dispose(); q.near.material.dispose(); q.near = null; }
+      const nv = !!q.near && want, fv = on && !nv; if (q.far.visible !== fv || (q.near && q.near.visible !== nv)) { q.far.visible = fv; if (q.near) q.near.visible = nv; dirty = true; } } }
+  function vegHeights() { treeU.uE.value = state.exag; }
+  function vegLook() { treeU.uOp.value = state.treeOp; trunkLook(); }
 
   // ---- buildings (house, cabin, barn, long building): roofs from the 2023 lidar surface at 35 cm, resampled on a 25 cm grid turned to line up with
   // each building's walls. Roof colour is the median of the 2024 leaf-off photo over the roof. Each footprint cell is one roof square. A corner averages the cells around it that sit within 0.5 m of this cell,
@@ -631,7 +485,7 @@ async function main() {
       g.attributes.color.needsUpdate = true; } }
   bldGroup.visible = state.layers.buildings;
 
-  function setExag(e) { state.exag = e; coarseHeights(); for (const t of tiles) if (t.fine) fineHeights(t); vegHeights(); trunkHeights(); bldHeights(); }
+  function setExag(e) { state.exag = e; coarseHeights(); for (const t of tiles) if (t.fine) fineHeights(t); vegHeights(); bldHeights(); }
   repaint(); setExag(1);
 
   // ---- look-around camera: dragging turns the camera's own view in place; it stays where it is ----
@@ -768,7 +622,7 @@ async function main() {
       camera.position.addScaledVector(vel.slide, dt * 1000); vel.slide.multiplyScalar(k); busy(); } }
   // draw fewer pixels while the view is moving, full sharpness once it stops
   const fullDPR = Math.min(devicePixelRatio, 2), moveDPR = Math.min(fullDPR, 1.25); let lowNow = false;
-  function lowRes(on) { if (on === lowNow || fullDPR <= moveDPR) return; lowNow = on; renderer.setPixelRatio(on ? moveDPR : fullDPR); tuftU.px.value = renderer.domElement.height; }
+  function lowRes(on) { if (on === lowNow || fullDPR <= moveDPR) return; lowNow = on; renderer.setPixelRatio(on ? moveDPR : fullDPR); }
 
   function resize() { const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); pinLayout(); }
   addEventListener("resize", resize); resize();
