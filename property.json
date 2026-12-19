@@ -5,16 +5,20 @@
    "Land",
    [
     [
+     "Total area",
+     "171 acres"
+    ],
+    [
      "Woodland",
-     "About 92%"
+     "About 89%"
     ],
     [
      "Fields and grass",
-     "About 21 acres"
+     "About 16 acres"
     ],
     [
      "Wetlands",
-     "About 21 acres"
+     "About 19 acres"
     ],
     [
      "Watershed",
@@ -27,7 +31,7 @@
    [
     [
      "Highest point",
-     "1,825 ft"
+     "1,693 ft"
     ],
     [
      "Lowest point",
@@ -48,16 +52,16 @@
    [
     [
      "Trees over 10 ft",
-     "About 24,500"
+     "About 14,900"
     ],
     [
      "Deciduous",
-     "About 16,900",
+     "About 9,900",
      1
     ],
     [
      "Coniferous",
-     "About 7,600",
+     "About 5,000",
      1
     ],
     [
@@ -66,7 +70,7 @@
     ],
     [
      "Shrubs",
-     "About 28,300"
+     "About 18,100"
     ]
    ]
   ],
@@ -79,22 +83,22 @@
     ],
     [
      "On the property",
-     "2.6 miles",
+     "2.5 miles",
      1
     ],
     [
      "Stone walls",
-     "About 4 miles"
+     "About 2.1 miles"
     ],
     [
      "Streams",
-     "About 1.3 miles"
+     "About 0.7 miles"
     ]
    ]
   ]
  ],
  "notes": [
-  "Everything is measured inside the property line drawn on this map. Wall length includes the walls along that line.",
+  "Total area is from the town's 2025 tax roll. Everything else is measured on the unshaded part of this map, which comes to about 158 acres. Wall length includes the walls along the property line.",
   "Heights, trees and shrubs are from the 2023 aerial lidar survey, and tree types from the state's 2022 tree canopy map. Tree and shrub numbers are estimates: small trees under taller ones are missed, and shrubs can't be sorted by type.",
   "Wetlands are from the Vermont Significant Wetlands Inventory. Much of the wetland is wooded, so it overlaps the woodland figure."
  ]

@@ -31,7 +31,7 @@ function saveSettings() { try { localStorage.setItem("mc-settings", JSON.stringi
   trailOff, layers: Object.fromEntries(Object.keys(DEFAULTS.layers).map(k => [k, state.layers[k]])) })); } catch (e) {} }
 
 // uncompressed sizes of the first files, so the loading bar can count them; the weights below are each file's share of the total
-const FILE_BYTES = { "map.json": 137040, "height_2m.png": 787902, "lidar.jpg": 2190242, "layers.json": 999645, "tiles.json": 7098, "buildings.json": 582571 };
+const FILE_BYTES = { "map.json": 137040, "height_2m.png": 787902, "lidar.jpg": 2190242, "layers.json": 998925, "tiles.json": 7098, "buildings.json": 582571 };
 async function fetchProgress(url, weight, done) {
   const r = await fetch(url, { cache: "no-cache" }); if (!r.ok) throw new Error(url + " " + r.status);
   // the server may send a file compressed, so its content-length can be far below the bytes received: count against the file's own size instead
@@ -93,7 +93,7 @@ async function main() {
       for (const c of extra.contours) if (c.i === idx) { const p = c.p; g.moveTo(X(p[0]), Y(p[1])); for (let q = 2; q < p.length; q += 2) g.lineTo(X(p[q]), Y(p[q + 1])); }
       g.stroke();
     }
-    if (lay.mask) {  // shade outside the property: the final print map's neutral charcoal at 32 %
+    if (lay.mask) {  // shade everything but the land owned now (layers.json; the red line in map.json is the full outline): neutral charcoal at 32 %
       g.beginPath(); g.rect(0, 0, w, h);
       for (const poly of extra.property) for (const ring of poly) ring.forEach(([x, y], q) => q ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y)));
       g.fillStyle = "rgba(22,22,24,.32)"; g.fill("evenodd");
