@@ -1,0 +1,101 @@
+{
+ "title": "The property",
+ "sections": [
+  [
+   "Land",
+   [
+    [
+     "Woodland",
+     "About 92%"
+    ],
+    [
+     "Fields and grass",
+     "About 21 acres"
+    ],
+    [
+     "Wetlands",
+     "About 21 acres"
+    ],
+    [
+     "Watershed",
+     "West River"
+    ]
+   ]
+  ],
+  [
+   "Height above sea level",
+   [
+    [
+     "Highest point",
+     "1,825 ft"
+    ],
+    [
+     "Lowest point",
+     "1,480 ft"
+    ],
+    [
+     "House",
+     "1,565 ft"
+    ],
+    [
+     "Cabin",
+     "1,588 ft"
+    ]
+   ]
+  ],
+  [
+   "Trees and shrubs",
+   [
+    [
+     "Trees over 10 ft",
+     "About 24,500"
+    ],
+    [
+     "Deciduous",
+     "About 16,900",
+     1
+    ],
+    [
+     "Coniferous",
+     "About 7,600",
+     1
+    ],
+    [
+     "Tallest tree",
+     "About 110 ft"
+    ],
+    [
+     "Shrubs",
+     "About 28,300"
+    ]
+   ]
+  ],
+  [
+   "Trails, walls and water",
+   [
+    [
+     "Marked trails",
+     "4.5 miles"
+    ],
+    [
+     "On the property",
+     "2.6 miles",
+     1
+    ],
+    [
+     "Stone walls",
+     "About 4 miles"
+    ],
+    [
+     "Streams",
+     "About 1.3 miles"
+    ]
+   ]
+  ]
+ ],
+ "notes": [
+  "Everything is measured inside the property line drawn on this map. Wall length includes the walls along that line.",
+  "Heights, trees and shrubs are from the 2023 aerial lidar survey, and tree types from the state's 2022 tree canopy map. Tree and shrub numbers are estimates: small trees under taller ones are missed, and shrubs can't be sorted by type.",
+  "Wetlands are from the Vermont Significant Wetlands Inventory. Much of the wetland is wooded, so it overlaps the woodland figure."
+ ]
+}
