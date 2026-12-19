@@ -44,7 +44,7 @@ async function main() {
   const map = JSON.parse(await mapBlob.text()), extra = JSON.parse(await layBlob.text()), TL = JSON.parse(await tilesBlob.text()), buildings = JSON.parse(await bldBlob.text());
   const img = await createImageBitmap(imgBlob);
   const glb = f => fetch(f, { cache: "no-cache" }).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null);
-  const houseGlb = glb("house.glb?v=3"), yardGlb = glb("yard.glb"), barnGlb = glb("barn.glb"), cabinGlb = glb("cabin.glb");
+  const houseGlb = glb("house.glb?v=4"), yardGlb = glb("yard.glb"), barnGlb = glb("barn.glb"), cabinGlb = glb("cabin.glb?v=2");
   // ground picture: the lidar shading, the NAIP summer photo (10 August 2025, 30 cm), the NAIP fall photo (6 November 2021, 60 cm)
   // or the 2024 leaf-off photo (30 cm, flown in early spring before the leaves), all cut to the same 35 cm tiles
   const GROUND = { lidar: ["lidar.jpg", "t"], w: ["photo_w.jpg", "w"], s: ["photo_s.jpg", "s"], u: ["photo_u.jpg", "u"] }, whole = { lidar: img };
@@ -451,7 +451,11 @@ async function main() {
         g.fillStyle = gr; g.fillRect(0, y, 64, 16); g.fillStyle = "#a8a8a8"; g.fillRect(0, y + 14, 64, 2); }
       const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = aniso; return t; })();
     const seamM = seams.clone(); seamM.repeat.set(1 / 0.45, 1); seamM.needsUpdate = true;
-    const MAPS = { Siding: lap, Boards: lap, Roof: seamM, Flagstone: yardTex.flag, Fieldstone: yardTex.wall, Cap: yardTex.flag, Tin: yardTex.tin, Gravel: yardTex.gravel, Bed: yardTex.bed };
+    const plain = (w, h, rx, ry, draw) => { const c = document.createElement("canvas"); c.width = w; c.height = h; draw(c.getContext("2d"), rng(21)); const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry); t.encoding = THREE.sRGBEncoding; t.anisotropy = 4; return t; };
+    // upright weathered boards, 8 to 1.6 m, and cedar shingles in 14 cm courses
+    const boards = plain(256, 256, 1 / 1.6, 1 / 2.4, (g, r) => { for (let k = 0; k < 8; k++) { const s = 175 + r() * 80 | 0; g.fillStyle = `rgb(${s},${s},${s})`; g.fillRect(k * 32, 0, 32, 256); for (let q = 0; q < 26; q++) { const d = s - 45 + r() * 60 | 0; g.fillStyle = `rgba(${d},${d},${d},.5)`; g.fillRect(k * 32 + r() * 30, r() * 256, 1 + r() * 2, 30 + r() * 120); } g.fillStyle = "rgb(70,70,70)"; g.fillRect(k * 32, 0, 2, 256); } });
+    const shingle = plain(256, 256, 1 / 1.12, 1 / 1.12, (g, r) => { for (let j = 0; j < 8; j++) { let x = -r() * 30; while (x < 256) { const w = 18 + r() * 26, s = 165 + r() * 90 | 0; g.fillStyle = `rgb(${s},${s - 4},${s - 10})`; g.fillRect(x, j * 32, w, 32); g.fillStyle = "rgb(95,92,88)"; g.fillRect(x, j * 32, 1.5, 32); x += w; } g.fillStyle = "rgba(45,42,40,.75)"; g.fillRect(0, j * 32 + 28, 256, 4); } });
+    const MAPS = { VBoards: boards, Fresh: boards, Shingles: shingle, Siding: lap, Boards: lap, Roof: seamM, Flagstone: yardTex.flag, Fieldstone: yardTex.wall, Cap: yardTex.flag, Tin: yardTex.tin, Gravel: yardTex.gravel, Bed: yardTex.bed };
     const WHITE = new Set(["Gravel", "Bed"]);  // textures that carry their own colour
     const grp = new THREE.Group();
     for (const me of js.meshes) for (const pr of me.primitives) {
@@ -464,6 +468,7 @@ async function main() {
       const col_ = new THREE.Color(cf[0], cf[1], cf[2]), mat = new THREE.MeshLambertMaterial({ color: col_, emissive: col_.clone().multiplyScalar(0.3), side: THREE.DoubleSide });
       if (MAPS[md.name]) mat.map = MAPS[md.name];
       if (WHITE.has(md.name)) { mat.color.setRGB(1, 1, 1); mat.emissive.setRGB(0.25, 0.25, 0.25); }
+      if (md.name === "Lamp") mat.emissive = col_.clone();
       if (md.name === "Screen") { mat.transparent = true; mat.opacity = 0.8; }
       const mesh = new THREE.Mesh(geo, mat); mesh.userData.zg = zg; grp.add(mesh);
     }
