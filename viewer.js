@@ -5,6 +5,14 @@ const $ = id => document.getElementById(id);
 // installing as an app: keep Chrome's install window for the button in the info card; the service worker keeps the map usable without signal
 window.installAsk = null; addEventListener("beforeinstallprompt", e => { window.installAsk = e; }); addEventListener("appinstalled", () => { window.installAsk = null; });
 if ("serviceWorker" in navigator && location.hostname.endsWith("github.io")) navigator.serviceWorker.register("sw.js").catch(() => {});
+// the page itself never zooms: Safari ignores the page's own zoom limit, so its pinch events are stopped here, on the buttons and cards as well as the map.
+// If the page is zoomed anyway (an old visit restored that way), rewriting the limit brings it back to normal size.
+for (const ev of ["gesturestart", "gesturechange", "gestureend"]) document.addEventListener(ev, e => e.preventDefault(), { passive: false });
+document.addEventListener("touchmove", e => { if (e.touches.length > 1 && e.cancelable) e.preventDefault(); }, { passive: false });
+document.addEventListener("dblclick", e => e.preventDefault());
+{ const vv = window.visualViewport, vp = document.querySelector("meta[name=viewport]"), full = vp.content; let t = 0;
+  const unzoom = () => { clearTimeout(t); t = setTimeout(() => { if (vv.scale < 1.02) return; vp.content = full.replace("initial-scale=1,", "initial-scale=1,minimum-scale=1,"); setTimeout(() => { vp.content = full; scrollTo(0, 0); }, 60); }, 250); };
+  if (vv) { vv.addEventListener("resize", unzoom); unzoom(); } }
 const TEX_W = 2240, TEX_H = 4096, CELL = 0.35;
 const PLACES = [];
 // settings: a first visit starts from these defaults (summer photo, every trail, the property line, no place names, hills
