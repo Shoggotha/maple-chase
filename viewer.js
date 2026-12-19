@@ -134,7 +134,7 @@ async function main() {
     return (sharedIndex[key] = new THREE.BufferAttribute(idx, 1)); }
   async function loadFine(t) {
     t.loading = true; const mode = ground;
-    const [hb, tb] = await Promise.all([get(`tiles/h_${t.c}_${t.r}.png`), get(`tiles/${GROUND[mode][1]}_${t.c}_${t.r}.jpg`)]);
+    const [hb, tb] = await Promise.all([get(`tiles/h_${t.c}_${t.r}.png`), get(`tiles/${GROUND[mode][1]}_${t.c}_${t.r}.jpg${mode === "lidar" ? "?v=2" : ""}`)]);
     const px = await pixels(hb), base = await createImageBitmap(tb), [w, h] = t.n;
     const hz = new Float32Array(w * h); for (let q = 0; q < w * h; q++) hz[q] = (px.d[q * 4] * 256 + px.d[q * 4 + 1]) / 100;
     // skirt: one extra ring of vertices hanging 2 m down hides cracks against the coarse tiles beside it
@@ -172,7 +172,7 @@ async function main() {
   function dropFine(t) { const f = t.fine; groundGroup.remove(f.mesh); f.mesh.geometry.dispose(); f.mesh.material.dispose(); f.tex.dispose(); t.fine = null; t.coarse.visible = true; }
   // a tile drawn for another ground picture fetches the one now chosen
   async function refreshTile(t) { const f = t.fine, mode = ground; f.refreshing = true;
-    try { const bm = await createImageBitmap(await get(`tiles/${GROUND[mode][1]}_${t.c}_${t.r}.jpg`)); if (t.fine === f) { f.base = bm; f.mode = mode; paintTile(t); } }
+    try { const bm = await createImageBitmap(await get(`tiles/${GROUND[mode][1]}_${t.c}_${t.r}.jpg${mode === "lidar" ? "?v=2" : ""}`)); if (t.fine === f) { f.base = bm; f.mode = mode; paintTile(t); } }
     finally { f.refreshing = false; } }
   const NEAR = 230, FAR = 320, MAXFINE = 6;
   function updateLOD() {
@@ -207,7 +207,7 @@ async function main() {
   // (an evergreen) or one (a bush), and each disk's outline is the crown's own outline at that height, in 9 directions. The highest
   // disk ends at the measured treetop. Hardwood disks are drawn as rounded domes and evergreen ones as drooping skirts; that
   // curve, the leafy edge and the trunks are for looks, since the lidar only gives the top of the canopy.
-  // In the 179 m squares near the camera the disks carry the summer photo shaded by the canopy's relief (tiles/t_c_r.jpg).
+  // In the 179 m squares near the camera the disks carry the summer photo shaded by the canopy's relief (tiles/v_c_r.jpg).
   // Squares further off use one simpler shape a tree, with the same texture at 1 m (trees_1m.jpg).
   let veg = false, vegLoading = null, treeData = null, scrubData = null, nearMat = null, farMat = null, nearScrub = null, farScrub = null; const TREE_NEAR = 110, TREE_HIGH = 260, SIDES = 9;
   const treeU = { uE: { value: 1 }, uOp: { value: 1 }, leaf: { value: null } }, scrubU = { uE: treeU.uE, uOp: { value: 1 }, leaf: treeU.leaf }, squares = new Map();
@@ -264,7 +264,7 @@ async function main() {
     veg = true; vegHeights(); vegLook();
   }
   async function nearSquare(q) { q.busy = true;
-    try { const bm = await createImageBitmap(await get(`tiles/t_${q.c}_${q.r}.jpg`)), cv = document.createElement("canvas"); cv.width = cv.height = TP; cv.getContext("2d").drawImage(bm, 0, 0); const t = new THREE.CanvasTexture(cv); t.flipY = false; t.anisotropy = 4;
+    try { const bm = await createImageBitmap(await get(`tiles/v_${q.c}_${q.r}.jpg`)), cv = document.createElement("canvas"); cv.width = cv.height = TP; cv.getContext("2d").drawImage(bm, 0, 0); const t = new THREE.CanvasTexture(cv); t.flipY = false; t.anisotropy = 4;
       q.near = treeMesh(q.list, true, q.c * TM, q.r * TM); q.near.material = nearMat.clone(); Object.assign(q.near.material.uniforms, treeU); q.near.material.uniforms.tex = { value: t }; q.near.material.uniforms.o0 = { value: new THREE.Vector2(q.c * TM - W / 2, q.r * TM - Hm / 2) }; ghost(q.near); q.near.visible = false; scene.add(q.near);
       if (q.scrub.length) { q.snear = treeMesh(q.scrub, true, q.c * TM, q.r * TM, true); const u = q.near.material.uniforms; q.snear.material = nearScrub.clone(); Object.assign(q.snear.material.uniforms, scrubU, { tex: u.tex, o0: u.o0 }); ghost(q.snear, "scrubOp"); q.snear.visible = false; scene.add(q.snear); } dirty = true; trunkLook(); }
     catch (err) { q.failed = performance.now(); } finally { q.busy = false; } }
