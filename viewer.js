@@ -16,8 +16,8 @@ document.addEventListener("dblclick", e => e.preventDefault());
 const TEX_W = 2240, TEX_H = 4096, CELL = 0.35;
 const PLACES = [];
 // settings: a first visit starts from these defaults (summer photo, every trail, the property line, no place names, hills
-// stretched 1.5×, trees off). Every change after that is saved in this browser and comes back on the next visit.
-const DEFAULTS = { ground: "u", exag: 1.5, treeOp: 0, trailOff: {},
+// at their true height, trees off). Every change after that is saved in this browser and comes back on the next visit.
+const DEFAULTS = { ground: "u", exag: 1, treeOp: 0, trailOff: {},
   layers: { trails: true, possible: true, walls: false, streams: false, property: true, contours: false, pins: false, mine: true, buildings: true } };
 let saved = {}; try { saved = JSON.parse(localStorage.getItem("mc-settings") || "{}") || {}; } catch (e) {}
 try { for (const k of ["mc-layers", "mc-trails", "mc-open", "mc-ground"]) localStorage.removeItem(k); } catch (e) {}
@@ -25,9 +25,9 @@ const trailOff = { ...DEFAULTS.trailOff, ...(saved.trailOff || {}) };
 const state = { exag: 1, treeOp: typeof saved.treeOp === "number" ? saved.treeOp : DEFAULTS.treeOp, scrubOp: typeof saved.scrubOp === "number" ? saved.scrubOp : saved.treeOp > 0 ? 1 : 0,
   layers: { ...DEFAULTS.layers, mask: true } };
 for (const k in DEFAULTS.layers) if (saved.layers && typeof saved.layers[k] === "boolean") state.layers[k] = saved.layers[k];
-const wantExag = typeof saved.exag === "number" ? saved.exag : DEFAULTS.exag;
+const wantExag = typeof saved.exag === "number" && (saved.v >= 2 || saved.exag !== 1.5) ? saved.exag : DEFAULTS.exag;  // 1.5 was the default before v 2
 const settings = { ground: saved.ground || DEFAULTS.ground };
-function saveSettings() { try { localStorage.setItem("mc-settings", JSON.stringify({ ground: settings.ground, exag: state.exag, treeOp: state.treeOp, scrubOp: state.scrubOp,
+function saveSettings() { try { localStorage.setItem("mc-settings", JSON.stringify({ v: 2, ground: settings.ground, exag: state.exag, treeOp: state.treeOp, scrubOp: state.scrubOp,
   trailOff, layers: Object.fromEntries(Object.keys(DEFAULTS.layers).map(k => [k, state.layers[k]])) })); } catch (e) {} }
 
 // uncompressed sizes of the first files, so the loading bar can count them; the weights below are each file's share of the total
@@ -677,6 +677,8 @@ async function main() {
   // the trails start without names, like the blank lines on the printed key; until one is written in, a trail goes by its colour
   let names = {}; try { const o = JSON.parse(localStorage.getItem("mc-names") || "{}"); for (const n of TRAILS) if (typeof o[n] === "string" && o[n]) names[n] = o[n]; } catch (err) {}
   const COLOUR = { "Longloop": "pink", "Deepwoods Fork": "yellow", "Old Highway": "purple", "South Loop": "orange", "Middle Trail": "blue", "Woodhill Moguls": "green" };
+  // a trail's length along its drawn lines, shared stretches included; flat distance, so steep ground adds a little
+  const miles = n => (L.trails.filter(t => t.name.split(" + ").includes(n)).reduce((d, t) => d + t.pts.reduce((a, v, q) => q ? a + Math.hypot(v[0] - t.pts[q - 1][0], v[1] - t.pts[q - 1][1]) : 0, 0), 0) / 1609.344).toFixed(2) + " mi";
   const nameOf = n => names[n] || (COLOUR[n] ? COLOUR[n][0].toUpperCase() + COLOUR[n].slice(1) + " trail" : "Trail");
   const dashSw = (c, on, off) => `repeating-linear-gradient(90deg,${c} 0 ${on}px,transparent ${on}px ${on + off}px)`;
 
@@ -687,13 +689,13 @@ async function main() {
     ["contours", "Contours", "#6e4623"], ["pins", "Place names", "#eef0ee"], ["mine", "My pins", "#ffb400"], ["buildings", "Building models", "#f1dd8f"]];
   const ICON = { veg: '<path d="M9 3 4 11h2.5l-3.5 5.5h12L11.5 11H14z"/><path d="M9 16.5V21"/><path d="M15 21c-.5-3 1-4.5 2.800-4.5S21.5 18 21 21z"/><path d="M3 21h18"/>', trails: '<path d="M4 20c3-4 1-8 5-10s7 0 11-6"/><circle cx="4" cy="20" r="1.5"/>', lines: '<path d="M3 17l5-5 4 3 9-9"/><path d="M3 21h18"/>',
     hills: '<path d="M2 19l6-9 4 5 3-4 7 8z"/>', height: '<path d="M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4"/>' };
-  const LABEL = { trails: "Trails", lines: "Lines, names and buildings", veg: "Trees and shrubs", hills: "Hills stretched", height: "Height above ground" };
+  const LABEL = { trails: "Trails", lines: "Lines, names and buildings", veg: "Trees and shrubs", hills: "Hills, flat to stretched", height: "Height above ground" };
   const slider = (id, label, min, max, step) => `<label class="sl"><span>${label}</span><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" aria-label="${label}"><b id="${id}V"></b></label>`;
   const TRAY = {
-    trails: `<div class="stack">` + TRAILS.map(n => `<div class="row"><button class="tog" data-t="${n}" aria-pressed="${!trailOff[n]}"><i class="sw" style="background:${col(n)}"></i><span class="nm"></span></button><button class="goo" data-name="${n}"><svg viewBox="0 0 24 24"><path d="M4 20l1-4.5L16 4.5l3.5 3.5L8.5 19z"/><path d="M13.5 7l3.5 3.5"/></svg></button><button class="goo" data-walk="${n}"><svg viewBox="0 0 24 24"><circle cx="13" cy="4" r="1.8"/><path d="M12.5 8l-1 6 3 3 1 5M11.5 14l-2 4-3 3M12.5 8l-4 2-1 3.5M12.5 8l2.5 3.5 3.5 1"/></svg></button></div>`).join("") +
-      `<button class="tog" data-k="possible" aria-pressed="${state.layers.possible}"><i class="sw" style="background:${dashSw("rgb(214,182,255)", 3, 4)}"></i>Possible trail</button></div>`,
+    trails: `<div class="stack">` + TRAILS.map(n => `<div class="row"><button class="tog" data-t="${n}" aria-pressed="${!trailOff[n]}"><i class="sw" style="background:${col(n)}"></i><span class="nm"></span><span class="mi">${miles(n)}</span></button><button class="goo" data-name="${n}"><svg viewBox="0 0 24 24"><path d="M4 20l1-4.5L16 4.5l3.5 3.5L8.5 19z"/><path d="M13.5 7l3.5 3.5"/></svg></button><button class="goo" data-walk="${n}"><svg viewBox="0 0 24 24"><circle cx="13" cy="4" r="1.8"/><path d="M12.5 8l-1 6 3 3 1 5M11.5 14l-2 4-3 3M12.5 8l-4 2-1 3.5M12.5 8l2.5 3.5 3.5 1"/></svg></button></div>`).join("") +
+      `<button class="tog" data-k="possible" aria-pressed="${state.layers.possible}"><i class="sw" style="background:${dashSw("rgb(214,182,255)", 3, 4)}"></i>Possible trail<span class="mi">${miles("possible trail")}</span></button></div>`,
     lines: `<div class="stack">` + LINES.map(([k, t, c]) => `<button class="tog" data-k="${k}" aria-pressed="${state.layers[k]}"><i class="sw" style="background:${c}"></i>${t}</button>`).join("") + `</div>`,
-    veg: slider("tr", "Trees", 0, 100, 5) + slider("sc", "Shrubs", 0, 100, 5), hills: slider("ex", "Hills", 1, 3, 0.25), height: slider("alt", "Height", 0.3, 3.5, 0.01) };
+    veg: slider("tr", "Trees", 0, 100, 5) + slider("sc", "Shrubs", 0, 100, 5), hills: slider("ex", "Hills", 0, 3, 0.25), height: slider("alt", "Height", 0.3, 3.5, 0.01) };
   $("ground").innerHTML = `<div class="bubbles">` + GNAMES.map(([k, t, im]) => `<button data-gr="${k}" aria-pressed="${k === ground}"><img src="${im}" alt="">${t}</button>`).join("") + `</div>`;
   $("map").innerHTML = Object.keys(ICON).map(k => `<div class="slot"><button class="ico" data-tray="${k}" aria-label="${LABEL[k]}" aria-expanded="false"><svg viewBox="0 0 24 24">${ICON[k]}</svg></button><div class="tray" data-of="${k}" hidden>${TRAY[k]}</div></div>`).join("");
   function tray(k) { for (const t of $("map").querySelectorAll(".tray")) { t.hidden = t.dataset.of !== k; t.previousSibling.setAttribute("aria-expanded", t.dataset.of === k); }
@@ -732,10 +734,11 @@ async function main() {
   const fmtAlt = a => a < 1000 ? Math.round(a) + " m" : (a / 1000).toFixed(1) + " km";
   function syncSliders() { const a = aboveGround(); $("alt").value = Math.log10(a); $("altV").textContent = fmtAlt(a); }
   $("alt").addEventListener("input", e => { anim = null; mapTouched(); const a = 10 ** +e.target.value; camera.position.y = groundY(camera.position) + a; $("altV").textContent = fmtAlt(a); busy(); });
-  // hills stretched upward, 1× to 3×
-  $("ex").value = state.exag; $("exV").textContent = state.exag + "×";
+  // hills: 0 is a flat map, 1× the true shape, up to 3× stretched
+  const fmtEx = e => e ? e + "×" : "flat";
+  $("ex").value = state.exag; $("exV").textContent = fmtEx(state.exag);
   let exPending = 0, exWant = state.exag;
-  $("ex").addEventListener("input", e => { exWant = +e.target.value; $("exV").textContent = exWant + "×"; if (exPending) return;
+  $("ex").addEventListener("input", e => { exWant = +e.target.value; $("exV").textContent = fmtEx(exWant); if (exPending) return;
     exPending = requestAnimationFrame(() => { exPending = 0; if (exWant === state.exag) return; const up = camera.position.y - groundY(camera.position);
       setExag(exWant); camera.position.y = groundY(camera.position) + up; pinLayout(); iconLit(); saveSettings(); dirty = true; busy(); }); });
   iconLit();
@@ -934,11 +937,16 @@ async function main() {
     <div class="two">${installed() ? "" : `<button data-h="install">Save to home screen</button>`}<button data-h="reset">Reset to defaults</button></div><button class="ok">Got it</button>`; }
   function helpSteps() { $("help").innerHTML = `<b>Save to home screen</b><ol id="steps">${STEPS.map(t => `<li>${t}</li>`).join("")}</ol><button class="ok">Got it</button>`; }
   helpMain();
-  function closeHelp() { $("help").hidden = true; closePin(); }
+  function closeHelp() { $("help").hidden = true; $("facts").hidden = true; closePin(); }
+  // the property in figures, from property.json (sections of [label, value, indented?] and source notes). Without that file the i button stays hidden.
+  fetch("property.json", { cache: "no-cache" }).then(r => r.ok ? r.json() : null).then(F => { if (!F) return;
+    $("facts").innerHTML = `<button class="x" aria-label="Close">✕</button><h2>${esc(F.title)}</h2><div class="in">${F.sections.map(([h, r]) => `<h3>${esc(h)}</h3><dl>${r.map(([a, b, sub]) => `<div><dt${sub ? ' class="sub"' : ""}>${esc(a)}</dt><dd>${esc(b)}</dd></div>`).join("")}</dl>`).join("")}${F.notes.map(t => `<p>${esc(t)}</p>`).join("")}</div>`;
+    $("facts").querySelector(".x").addEventListener("click", closeHelp); $("factBtn").hidden = false; }).catch(() => {});
+  $("factBtn").addEventListener("click", () => { const open = $("facts").hidden; closeHelp(); if (!open) return; closeAll(); stopPlacing(); endWalk(); offerOrbit(null); $("facts").hidden = false; $("facts").querySelector(".in").scrollTop = 0; });
   $("help").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return; if (b.classList.contains("ok")) { closeHelp(); return; }
     if (b.dataset.h === "reset") { try { localStorage.removeItem("mc-settings"); } catch (err) {} location.reload(); return; }
     const ask = window.installAsk; if (!ask) { helpSteps(); return; } window.installAsk = null; closeHelp(); try { await ask.prompt(); } catch (err) { $("help").hidden = false; helpSteps(); } });
-  $("helpBtn").addEventListener("click", () => { helpMain(); $("help").hidden = !$("help").hidden; if (!$("help").hidden) { closeAll(); closePin(); stopPlacing(); endWalk(); offerOrbit(null); } });
+  $("helpBtn").addEventListener("click", () => { helpMain(); $("help").hidden = !$("help").hidden; if (!$("help").hidden) { $("facts").hidden = true; closeAll(); closePin(); stopPlacing(); endWalk(); offerOrbit(null); } });
   $("help").hidden = false;
   // draw only while something moves or changes (taps, layer switches); a slow 2.5 per second redraw picks up tiles as they arrive.
   // A still view then costs the phone almost nothing.
