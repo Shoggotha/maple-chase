@@ -7,10 +7,10 @@ window.installAsk = null; addEventListener("beforeinstallprompt", e => { window.
 if ("serviceWorker" in navigator && location.hostname.endsWith("github.io")) navigator.serviceWorker.register("sw.js").catch(() => {});
 const TEX_W = 2240, TEX_H = 4096, CELL = 0.35;
 const PLACES = [];
-// settings: a first visit starts from these defaults (summer photo, every trail, the property line and place names, hills
+// settings: a first visit starts from these defaults (summer photo, every trail, the property line, no place names, hills
 // stretched 1.5×, trees off). Every change after that is saved in this browser and comes back on the next visit.
 const DEFAULTS = { ground: "u", exag: 1.5, treeOp: 0, trailOff: {},
-  layers: { trails: true, possible: true, walls: false, streams: false, property: true, contours: false, pins: true, buildings: true } };
+  layers: { trails: true, possible: true, walls: false, streams: false, property: true, contours: false, pins: false, buildings: true } };
 let saved = {}; try { saved = JSON.parse(localStorage.getItem("mc-settings") || "{}") || {}; } catch (e) {}
 try { for (const k of ["mc-layers", "mc-trails", "mc-open", "mc-ground"]) localStorage.removeItem(k); } catch (e) {}
 const trailOff = { ...DEFAULTS.trailOff, ...(saved.trailOff || {}) };
