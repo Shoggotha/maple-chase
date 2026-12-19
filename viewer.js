@@ -11,12 +11,12 @@ const DEFAULTS = { ground: "u", exag: 1.5, treeOp: 0, trailOff: {},
 let saved = {}; try { saved = JSON.parse(localStorage.getItem("mc-settings") || "{}") || {}; } catch (e) {}
 try { for (const k of ["mc-layers", "mc-trails", "mc-open", "mc-ground"]) localStorage.removeItem(k); } catch (e) {}
 const trailOff = { ...DEFAULTS.trailOff, ...(saved.trailOff || {}) };
-const state = { exag: 1, treeOp: typeof saved.treeOp === "number" ? saved.treeOp : DEFAULTS.treeOp,
+const state = { exag: 1, treeOp: typeof saved.treeOp === "number" ? saved.treeOp : DEFAULTS.treeOp, scrubOp: typeof saved.scrubOp === "number" ? saved.scrubOp : saved.treeOp > 0 ? 1 : 0,
   layers: { ...DEFAULTS.layers, mask: true, buildings: true } };
 for (const k in DEFAULTS.layers) if (saved.layers && typeof saved.layers[k] === "boolean") state.layers[k] = saved.layers[k];
 const wantExag = typeof saved.exag === "number" ? saved.exag : DEFAULTS.exag;
 const settings = { ground: saved.ground || DEFAULTS.ground };
-function saveSettings() { try { localStorage.setItem("mc-settings", JSON.stringify({ ground: settings.ground, exag: state.exag, treeOp: state.treeOp,
+function saveSettings() { try { localStorage.setItem("mc-settings", JSON.stringify({ ground: settings.ground, exag: state.exag, treeOp: state.treeOp, scrubOp: state.scrubOp,
   trailOff, layers: Object.fromEntries(Object.keys(DEFAULTS.layers).map(k => [k, state.layers[k]])) })); } catch (e) {} }
 
 // uncompressed sizes of the first files, so the loading bar can count them; the weights below are each file's share of the total
@@ -209,16 +209,16 @@ async function main() {
   // curve, the leafy edge and the trunks are for looks, since the lidar only gives the top of the canopy.
   // In the 179 m squares near the camera the disks carry the summer photo shaded by the canopy's relief (tiles/t_c_r.jpg).
   // Squares further off use one simpler shape a tree, with the same texture at 1 m (trees_1m.jpg).
-  let veg = false, vegLoading = null, treeData = null, scrubData = null, nearMat = null, farMat = null; const TREE_NEAR = 110, TREE_HIGH = 260, SIDES = 9;
-  const treeU = { uE: { value: 1 }, uOp: { value: 1 }, leaf: { value: null } }, squares = new Map();
+  let veg = false, vegLoading = null, treeData = null, scrubData = null, nearMat = null, farMat = null, nearScrub = null, farScrub = null; const TREE_NEAR = 110, TREE_HIGH = 260, SIDES = 9;
+  const treeU = { uE: { value: 1 }, uOp: { value: 1 }, leaf: { value: null } }, scrubU = { uE: treeU.uE, uOp: { value: 1 }, leaf: treeU.leaf }, squares = new Map();
   function loadVeg() { if (!vegLoading) vegLoading = buildVeg().catch(err => { vegLoading = null; throw err; }); return vegLoading; }
   function leafTile() {  // a repeating picture of leaves with gaps between them
     const c = document.createElement("canvas"); c.width = c.height = 512; const x = c.getContext("2d"), r = rng(9);
     for (let q = 0; q < 1700; q++) { const s = 105 + r() * 150 | 0, px = r() * 512, py = r() * 512, a = r() * 6.3, L = 9 + r() * 10; x.fillStyle = `rgba(${s},${s},${s},${0.55 + 0.45 * r()})`;
       for (const ox of [-512, 0, 512]) for (const oy of [-512, 0, 512]) { if (px + ox < -30 || px + ox > 542 || py + oy < -30 || py + oy > 542) continue; x.beginPath(); x.ellipse(px + ox, py + oy, L, L * 0.5, a, 0, 7); x.fill(); } }
     const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4; return t; }
-  function treeMat(near) {
-    return new THREE.ShaderMaterial({ side: THREE.DoubleSide, uniforms: { ...treeU, tex: { value: null }, o0: { value: new THREE.Vector2() } },
+  function treeMat(near, U = treeU) {
+    return new THREE.ShaderMaterial({ side: THREE.DoubleSide, uniforms: { ...U, tex: { value: null }, o0: { value: new THREE.Vector2() } },
       vertexShader: `attribute float gy; attribute vec4 info; attribute vec3 tint; uniform float uE; varying vec3 vP, vN, vC; varying vec4 vI;
         void main() { vP = position; vN = normal; vI = info; vC = pow(tint, vec3(2.2)); gl_Position = projectionMatrix * viewMatrix * vec4(position.x, position.y + gy * uE, position.z, 1.0); }`,
       fragmentShader: `uniform sampler2D tex, leaf; uniform vec2 o0; uniform float uOp; varying vec3 vP, vN, vC; varying vec4 vI;
@@ -234,46 +234,49 @@ async function main() {
   // See-through trees: first every tree is drawn into the depth buffer only, then in colour with the slider's opacity. Each spot on
   // the screen is tinted once, by the nearest leaf, so the ground shows through evenly and nothing needs sorting.
   const ghosts = new Set();
-  function ghost(mesh) { const m = mesh.material.clone(); Object.assign(m.uniforms, mesh.material.uniforms); m.colorWrite = false; m.transparent = true; const d = new THREE.Mesh(mesh.geometry, m); d.renderOrder = 1; mesh.renderOrder = 2; mesh.add(d); mesh.userData.depth = d; ghosts.add(mesh); ghostLook(mesh); return mesh; }
-  function ghostLook(mesh) { const g = state.treeOp < 0.99; mesh.userData.depth.visible = g; if (mesh.material.transparent !== g) { mesh.material.transparent = g; mesh.material.needsUpdate = true; } }
-  function treeMesh(list, near, x0, n0, scrub = []) {  // the trees at the given offsets in trees.bin, as one mesh
+  function ghost(mesh, op = "treeOp") { mesh.userData.op = op; const m = mesh.material.clone(); Object.assign(m.uniforms, mesh.material.uniforms); m.colorWrite = false; m.transparent = true; const d = new THREE.Mesh(mesh.geometry, m); d.renderOrder = 1; mesh.renderOrder = 2; mesh.add(d); mesh.userData.depth = d; ghosts.add(mesh); ghostLook(mesh); return mesh; }
+  function ghostLook(mesh) { const g = state[mesh.userData.op] < 0.99; mesh.userData.depth.visible = g; if (mesh.material.transparent !== g) { mesh.material.transparent = g; mesh.material.needsUpdate = true; } }
+  function treeMesh(list, near, x0, n0, scrub = false) {  // the trees at the given offsets in trees.bin, as one mesh
     const dv = treeData, P = [], G = [], I = [], C = [], X = [], bend = q => { const v = Math.sin(q * 127.1) * 43758.5453; return v - Math.floor(v); };
     const v3_ = (x, y, z, g, a, b, w, c) => { P.push(x, y, z); G.push(g); I.push(a * 255, b * 255, 0, w * 255); C.push(c[0], c[1], c[2]); };
     const S = near ? SIDES : 5, HARD = near ? [[0.58, 0.68], [1, 0.02]] : [[0.6, 0.72], [1, 0.05]], EVER = near ? [[0.5, 0.5], [1, -0.04]] : [[1, 0]];
-    for (const o of list) { const x = dv.getUint16(o, true) / 25, n = Hm - dv.getUint16(o + 2, true) / 25, h = dv.getUint16(o + 4, true) / 100, b = dv.getUint16(o + 6, true) / 100, kk = dv.getUint8(o + 8), ev = kk >> 4, K = kk & 15, c = [dv.getUint8(o + 9), dv.getUint8(o + 10), dv.getUint8(o + 11)], g = gAt(x, n), X0 = x - W / 2, Z0 = n - Hm / 2, KN = near ? K : 1, D = (h - b) / KN, rings = ev ? EVER : HARD;
+    // scrub: one small ragged dome a bush, where the raw lidar points stopped in brush (scrub.bin, scrub.py; 6 bytes: x, y x 25, height, radius x 50); a plain mound further off
+    if (scrub) for (const o of list) { const x = scrubData.getUint16(o, true) / 25, n = Hm - scrubData.getUint16(o + 2, true) / 25, h = scrubData.getUint8(o + 4) / 50, r = scrubData.getUint8(o + 5) / 50, g = gAt(x, n), v0 = P.length / 3, X0 = x - W / 2, Z0 = n - Hm / 2, c = [96, 112, 62], m = near ? 6 : 5, RG = near ? [[0.6, 0.74], [1.05, 0.04]] : [[1.1, 0.4]];
+      v3_(X0, h, Z0, g, 0, 0.95, 0, c); for (const [f, up] of RG) for (let s = 0; s < m; s++) { const a = s / m * 2 * Math.PI + bend(o), j = 1 + (bend(o + s * 3 + f * 9) - 0.5) * 0.5; v3_(X0 + Math.cos(a) * r * f * j, h * (up + (bend(o + s * 5 + f * 7) - 0.5) * 0.3), Z0 + Math.sin(a) * r * f * j, g, f * (near ? 0.95 : 0.6), 0.95, 0, c); }
+      for (let s = 0; s < m; s++) { const t = (s + 1) % m, p = v0 + 1, q = p + m; X.push(v0, p + t, p + s); if (near) X.push(p + s, p + t, q + t, p + s, q + t, q + s); } }
+    else for (const o of list) { const x = dv.getUint16(o, true) / 25, n = Hm - dv.getUint16(o + 2, true) / 25, h = dv.getUint16(o + 4, true) / 100, b = dv.getUint16(o + 6, true) / 100, kk = dv.getUint8(o + 8), ev = kk >> 4, K = kk & 15, c = [dv.getUint8(o + 9), dv.getUint8(o + 10), dv.getUint8(o + 11)], g = gAt(x, n), X0 = x - W / 2, Z0 = n - Hm / 2, KN = near ? K : 1, D = (h - b) / KN, rings = ev ? EVER : HARD;
       for (let k = 0; k < KN; k++) { const v0 = P.length / 3, lv = (k + 1) / KN, z = b + D * k; v3_(X0, z + D * (k === KN - 1 ? 1 : 1.12), Z0, g, 0, lv, 0, c);
         for (const [f, up] of rings) for (let s = 0; s < S; s++) { const a = s / S * 2 * Math.PI, sr = s / S * SIDES, i0 = Math.floor(sr), w = sr - i0, rr = (dv.getUint8(o + 12 + k * SIDES + i0 % SIDES) * (1 - w) + dv.getUint8(o + 12 + k * SIDES + (i0 + 1) % SIDES) * w) / 20, j = 1 + (bend(o + s * 3 + k * 31) - 0.5) * (near ? 0.34 : 0.2);
           v3_(X0 + Math.cos(a) * rr * f * j * 1.05, z + D * (up + (bend(o + s * 7 + k * 17 + f * 5) - 0.5) * 0.22), Z0 + Math.sin(a) * rr * f * j * 1.05, g, f, lv, 0, c); }
         for (let s = 0; s < S; s++) { const t = (s + 1) % S; X.push(v0, v0 + 1 + t, v0 + 1 + s); for (let r = 1; r < rings.length; r++) { const p = v0 + 1 + (r - 1) * S, q = p + S; X.push(p + s, p + t, q + t, p + s, q + t, q + s); } } }
       if (near && h > 4) { const v0 = P.length / 3, r = Math.min(0.32, 0.06 + 0.01 * h), bk = ev ? [92, 74, 58] : [122, 114, 104], topY = b + (h - b) * 0.6; for (const [y, w] of [[-0.6, 1.25], [1.2, 1], [topY, 0.45]]) for (let s = 0; s < 6; s++) v3_(X0 + Math.cos(s * 1.0472) * r * w, y, Z0 + Math.sin(s * 1.0472) * r * w, g, 0, 0.5, 1, bk);
         for (const r_ of [0, 6]) for (let s = 0; s < 6; s++) { const p = v0 + r_ + s, q = v0 + r_ + (s + 1) % 6; X.push(p, p + 6, q, q, p + 6, q + 6); } } }
-    // low scrub, near only: one small ragged dome where the raw lidar points stopped in brush (scrub.bin, scrub.py; 6 bytes a bush: x, y x 25, height, radius x 50)
-    const scrubFrom = I.length / 4; if (near) for (const o of scrub) { const x = scrubData.getUint16(o, true) / 25, n = Hm - scrubData.getUint16(o + 2, true) / 25, h = scrubData.getUint8(o + 4) / 50, r = scrubData.getUint8(o + 5) / 50, g = gAt(x, n), v0 = P.length / 3, X0 = x - W / 2, Z0 = n - Hm / 2, c = [96, 112, 62];
-      v3_(X0, h, Z0, g, 0, 0.95, 0, c); for (const [f, up] of [[0.6, 0.74], [1.05, 0.04]]) for (let s = 0; s < 6; s++) { const a = s * 1.0472 + bend(o), j = 1 + (bend(o + s * 3 + f * 9) - 0.5) * 0.5; v3_(X0 + Math.cos(a) * r * f * j, h * (up + (bend(o + s * 5 + f * 7) - 0.5) * 0.3), Z0 + Math.sin(a) * r * f * j, g, f * 0.95, 0.95, 0, c); }
-      for (let s = 0; s < 6; s++) { const t = (s + 1) % 6, p = v0 + 1, q = v0 + 7; X.push(v0, p + t, p + s, p + s, p + t, q + t, p + s, q + t, q + s); } }
-    const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute(P, 3)); geo.setIndex(X); geo.computeVertexNormals(); for (let v = scrubFrom; v < I.length / 4; v++) I[v * 4 + 2] = 255;  // marks scrub: smaller leaves
+    const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute(P, 3)); geo.setIndex(X); geo.computeVertexNormals();
     geo.setAttribute("gy", new THREE.Float32BufferAttribute(G, 1)); geo.setAttribute("info", new THREE.Uint8BufferAttribute(I, 4, true)); geo.setAttribute("tint", new THREE.Uint8BufferAttribute(C, 3, true));
-    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(x0 + TM / 2 - W / 2, 200, n0 + TM / 2 - Hm / 2), 420); return new THREE.Mesh(geo, near ? nearMat : farMat); }
+    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(x0 + TM / 2 - W / 2, 200, n0 + TM / 2 - Hm / 2), 420); if (scrub) for (let v = 0; v < I.length / 4; v++) geo.attributes.info.setZ(v, 1);  // smaller leaves
+    return new THREE.Mesh(geo, scrub ? (near ? nearScrub : farScrub) : near ? nearMat : farMat); }
   async function buildVeg() {
     if (veg) return; treeData = new DataView(await (await get("trees.bin")).arrayBuffer()); treeU.leaf.value = leafTile();
-    const whole = await createImageBitmap(await get("trees_1m.jpg")), wc = document.createElement("canvas"); wc.width = whole.width; wc.height = whole.height; wc.getContext("2d").drawImage(whole, 0, 0); const wt = new THREE.CanvasTexture(wc); wt.flipY = false; wt.generateMipmaps = true; nearMat = treeMat(true); farMat = treeMat(false); farMat.uniforms.tex.value = wt; farMat.uniforms.o0.value.set(-W / 2, -Hm / 2);
+    const whole = await createImageBitmap(await get("trees_1m.jpg")), wc = document.createElement("canvas"); wc.width = whole.width; wc.height = whole.height; wc.getContext("2d").drawImage(whole, 0, 0); const wt = new THREE.CanvasTexture(wc); wt.flipY = false; wt.generateMipmaps = true; nearMat = treeMat(true); farMat = treeMat(false); farMat.uniforms.tex.value = wt; farMat.uniforms.o0.value.set(-W / 2, -Hm / 2); nearScrub = treeMat(true, scrubU); farScrub = treeMat(false, scrubU); farScrub.uniforms.tex.value = wt; farScrub.uniforms.o0.value.set(-W / 2, -Hm / 2);
     for (let o = 0; o < treeData.byteLength; o += 48) { const c = (treeData.getUint16(o, true) / 25 / TM) | 0, r = ((Hm - treeData.getUint16(o + 2, true) / 25) / TM) | 0, key = c + "_" + r; if (!squares.has(key)) squares.set(key, { c, r, list: [], scrub: [], far: null, near: null, busy: false }); squares.get(key).list.push(o); }
     try { const r = await fetch("scrub.bin"); if (r.ok) { scrubData = new DataView(await r.arrayBuffer()); for (let o = 0; o < scrubData.byteLength; o += 6) { const q = squares.get(((scrubData.getUint16(o, true) / 25 / TM) | 0) + "_" + (((Hm - scrubData.getUint16(o + 2, true) / 25) / TM) | 0)); if (q) q.scrub.push(o); } } } catch (err) { scrubData = null; }
-    for (const q of squares.values()) { q.far = ghost(treeMesh(q.list, false, q.c * TM, q.r * TM)); scene.add(q.far); }
+    for (const q of squares.values()) { q.far = ghost(treeMesh(q.list, false, q.c * TM, q.r * TM)); scene.add(q.far); if (q.scrub.length) { q.sfar = ghost(treeMesh(q.scrub, false, q.c * TM, q.r * TM, true), "scrubOp"); scene.add(q.sfar); } }
     veg = true; vegHeights(); vegLook();
   }
   async function nearSquare(q) { q.busy = true;
     try { const bm = await createImageBitmap(await get(`tiles/t_${q.c}_${q.r}.jpg`)), cv = document.createElement("canvas"); cv.width = cv.height = TP; cv.getContext("2d").drawImage(bm, 0, 0); const t = new THREE.CanvasTexture(cv); t.flipY = false; t.anisotropy = 4;
-      q.near = treeMesh(q.list, true, q.c * TM, q.r * TM, q.scrub); q.near.material = nearMat.clone(); Object.assign(q.near.material.uniforms, treeU); q.near.material.uniforms.tex = { value: t }; q.near.material.uniforms.o0 = { value: new THREE.Vector2(q.c * TM - W / 2, q.r * TM - Hm / 2) }; ghost(q.near); q.near.visible = false; scene.add(q.near); dirty = true; trunkLook(); }
+      q.near = treeMesh(q.list, true, q.c * TM, q.r * TM); q.near.material = nearMat.clone(); Object.assign(q.near.material.uniforms, treeU); q.near.material.uniforms.tex = { value: t }; q.near.material.uniforms.o0 = { value: new THREE.Vector2(q.c * TM - W / 2, q.r * TM - Hm / 2) }; ghost(q.near); q.near.visible = false; scene.add(q.near);
+      if (q.scrub.length) { q.snear = treeMesh(q.scrub, true, q.c * TM, q.r * TM, true); const u = q.near.material.uniforms; q.snear.material = nearScrub.clone(); Object.assign(q.snear.material.uniforms, scrubU, { tex: u.tex, o0: u.o0 }); ghost(q.snear, "scrubOp"); q.snear.visible = false; scene.add(q.snear); } dirty = true; trunkLook(); }
     catch (err) { q.failed = performance.now(); } finally { q.busy = false; } }
-  function trunkLook() {  // called with the level-of-detail check, four times a second: which squares get their full trees
-    if (!veg) return; const on = state.treeOp > 0, cp = camera.position, x = cp.x + W / 2, n = cp.z + Hm / 2, low = cp.y - gAt(Math.min(W, Math.max(0, x)), Math.min(Hm, Math.max(0, n))) * state.exag < TREE_HIGH; let started = false;
-    for (const q of squares.values()) { const d = Math.hypot(Math.max(0, Math.abs(x - (q.c + 0.5) * TM) - TM / 2), Math.max(0, Math.abs(n - (q.r + 0.5) * TM) - TM / 2)), want = on && low && d < TREE_NEAR;
+  function trunkLook() {  // called with the level-of-detail check, four times a second: which squares get their full trees and scrub
+    if (!veg) return; const trees = state.treeOp > 0, brush = state.scrubOp > 0, cp = camera.position, x = cp.x + W / 2, n = cp.z + Hm / 2, low = cp.y - gAt(Math.min(W, Math.max(0, x)), Math.min(Hm, Math.max(0, n))) * state.exag < TREE_HIGH; let started = false;
+    const set = (m, v) => { if (m && m.visible !== v) { m.visible = v; dirty = true; } };
+    for (const q of squares.values()) { const d = Math.hypot(Math.max(0, Math.abs(x - (q.c + 0.5) * TM) - TM / 2), Math.max(0, Math.abs(n - (q.r + 0.5) * TM) - TM / 2)), want = (trees || brush) && low && d < TREE_NEAR;
       if (want && !q.near && !q.busy && !started && !(q.failed && performance.now() - q.failed < 10000)) { started = true; nearSquare(q); }  // one square at a time, so moving stays smooth
-      if (q.near && d > TREE_NEAR * 3) { scene.remove(q.near); ghosts.delete(q.near); q.near.userData.depth.material.dispose(); q.near.geometry.dispose(); q.near.material.uniforms.tex.value.dispose(); q.near.material.dispose(); q.near = null; }
-      const nv = !!q.near && want, fv = on && !nv; if (q.far.visible !== fv || (q.near && q.near.visible !== nv)) { q.far.visible = fv; if (q.near) q.near.visible = nv; dirty = true; } } }
+      if (q.near && d > TREE_NEAR * 3) { q.near.material.uniforms.tex.value.dispose(); for (const m of [q.near, q.snear]) if (m) { scene.remove(m); ghosts.delete(m); m.userData.depth.material.dispose(); m.geometry.dispose(); m.material.dispose(); } q.near = q.snear = null; }
+      const nv = !!q.near && want; set(q.near, trees && nv); set(q.far, trees && !nv); set(q.snear, brush && nv); set(q.sfar, brush && !nv); } }
   function vegHeights() { treeU.uE.value = state.exag; }
-  function vegLook() { treeU.uOp.value = state.treeOp; for (const m of ghosts) ghostLook(m); trunkLook(); }
+  function vegLook() { treeU.uOp.value = state.treeOp; scrubU.uOp.value = state.scrubOp; for (const m of ghosts) ghostLook(m); trunkLook(); }
 
   // ---- buildings (house, cabin, barn, long building): roofs from the 2023 lidar surface at 35 cm, resampled on a 25 cm grid turned to line up with
   // each building's walls. Roof colour is the median of the 2024 leaf-off photo over the roof. Each footprint cell is one roof square. A corner averages the cells around it that sit within 0.5 m of this cell,
@@ -638,57 +641,48 @@ async function main() {
   addEventListener("resize", resize); resize();
   if (wantExag !== 1) setExag(wantExag);
   camera.position.copy(w3(W / 2 - 700, -900, 1500)); aim(w3(W / 2, Hm / 2));
-  // ---- controls along the edges: three round buttons at the bottom (Trails, Map, Places). Each opens one tray, one tap deep:
-  // trail dots down the left edge, five map icons up the right edge, a row of place names above the buttons.
+  // ---- controls along the edges: three round buttons at the bottom (Map, Features, Places). Each opens one tray, one tap deep:
+  // the four map pictures above the buttons, feature icons up the right edge, a row of place names above the buttons.
   // One tray is open at a time, and a touch on the map closes it.
-  const strips = { trails: $("trails"), map: $("map"), places: $("places") };
+  const strips = { ground: $("ground"), map: $("map"), places: $("places") };
   function show(name, on) {
     for (const k in strips) { strips[k].hidden = !(on && k === name); document.querySelector(`#dock [data-open=${k}]`).setAttribute("aria-expanded", !strips[k].hidden); }
-    if (on && name === "trails") nameDots();
-    if (on && name === "map") tray("ground"); else tray(null);
+    tray(on && name === "map" ? "trails" : null); $("orbit").style.visibility = on ? "hidden" : "";  // out of the way of an open tray
   }
   function closeAll() { show(null, false); }
   $("dock").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { show(b.dataset.open, strips[b.dataset.open].hidden); closeHelp(); } });
 
-  // Trails: one coloured dot per trail. The names show beside the dots for a few seconds when the column opens, then fold away.
   const TRAILS = [...new Set(L.trails.map(t => t.name))].filter(n => !/driveway|\+/i.test(n) && n !== "possible trail");
   const dashSw = (c, on, off) => `repeating-linear-gradient(90deg,${c} 0 ${on}px,transparent ${on}px ${on + off}px)`;
-  function dots() {
-    $("trails").innerHTML = TRAILS.map(n => `<button class="dot" data-t="${n}" aria-pressed="${!trailOff[n]}" aria-label="${n}"><i style="background:${col(n)}"></i><span class="tag">${n}</span></button>`).join("") +
-      `<button class="dot" data-k="possible" aria-pressed="${state.layers.possible}" aria-label="Possible trail"><i style="background:${dashSw("rgb(214,182,255)", 3, 4)}"></i><span class="tag">Possible trail</span></button>`;
-  }
-  let nameTimer = 0;
-  function nameDots(only) { clearTimeout(nameTimer);
-    for (const b of $("trails").children) b.classList.toggle("named", !only || b === only);
-    nameTimer = setTimeout(() => { for (const b of $("trails").children) b.classList.remove("named"); }, only ? 1800 : 3500); }
-  $("trails").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return;
-    if (b.dataset.t) trailOff[b.dataset.t] = !trailOff[b.dataset.t]; else state.layers.possible = !state.layers.possible;
-    b.setAttribute("aria-pressed", b.dataset.t ? !trailOff[b.dataset.t] : state.layers.possible); nameDots(b); saveSettings(); repaint(); });
-  dots();
 
-  // Map: five icons. Ground opens four picture bubbles; lines opens five toggles; trees, hills and height each open a slider.
+  // Map: the ground picture. Features: six icons. Trails opens the legend, where a tap turns a trail on or off; lines opens five
+  // toggles; trees, scrub, hills and height each open a slider.
   const GNAMES = [["lidar", "Lidar", "g_lidar.jpg"], ["u", "Summer", "g_u.jpg"], ["s", "Fall", "g_s.jpg"], ["w", "Winter", "g_w.jpg"]];
   const LINES = [["property", "Property line", "rgba(150,30,30,.6)"], ["walls", "Stone walls", dashSw("rgba(240,236,226,.85)", 4, 4)], ["streams", "Streams", "rgb(30,95,185)"],
     ["contours", "Contours", "#6e4623"], ["pins", "Place names", "#ffb400"]];
-  const ICON = { ground: '<path d="M12 3 2 8l10 5 10-5z"/><path d="m2 12 10 5 10-5"/><path d="m2 16 10 5 10-5"/>', lines: '<path d="M3 17l5-5 4 3 9-9"/><path d="M3 21h18"/>',
-    trees: '<path d="M12 3 6 12h3l-4 6h14l-4-6h3z"/><path d="M12 18v3"/>', hills: '<path d="M2 19l6-9 4 5 3-4 7 8z"/>', height: '<path d="M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4"/>' };
-  const LABEL = { ground: "Ground picture", lines: "Lines and names", trees: "Trees", hills: "Hills stretched", height: "Height above ground" };
+  const ICON = { trails: '<path d="M4 20c3-4 1-8 5-10s7 0 11-6"/><circle cx="4" cy="20" r="1.5"/>', lines: '<path d="M3 17l5-5 4 3 9-9"/><path d="M3 21h18"/>',
+    trees: '<path d="M12 3 6 12h3l-4 6h14l-4-6h3z"/><path d="M12 18v3"/>', scrub: '<path d="M3 19c0-4 2-6 4-6 .5-3 2.5-5 5-5s4.5 2 5 5c2 0 4 2 4 6z"/><path d="M9 19v-3M12 19v-5M15 19v-3"/>', hills: '<path d="M2 19l6-9 4 5 3-4 7 8z"/>', height: '<path d="M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4"/>' };
+  const LABEL = { trails: "Trails", lines: "Lines and names", trees: "Trees", scrub: "Scrub and brush", hills: "Hills stretched", height: "Height above ground" };
   const slider = (id, label, min, max, step) => `<label class="sl"><span>${label}</span><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" aria-label="${label}"><b id="${id}V"></b></label>`;
   const TRAY = {
-    ground: `<div class="bubbles">` + GNAMES.map(([k, t, im]) => `<button data-gr="${k}" aria-pressed="${k === ground}"><img src="${im}" alt="">${t}</button>`).join("") + `</div>`,
+    trails: `<div class="stack">` + TRAILS.map(n => `<button class="tog" data-t="${n}" aria-pressed="${!trailOff[n]}"><i class="sw" style="background:${col(n)}"></i>${n}</button>`).join("") +
+      `<button class="tog" data-k="possible" aria-pressed="${state.layers.possible}"><i class="sw" style="background:${dashSw("rgb(214,182,255)", 3, 4)}"></i>Possible trail</button></div>`,
     lines: `<div class="stack">` + LINES.map(([k, t, c]) => `<button class="tog" data-k="${k}" aria-pressed="${state.layers[k]}"><i class="sw" style="background:${c}"></i>${t}</button>`).join("") + `</div>`,
-    trees: slider("tr", "Trees", 0, 100, 5), hills: slider("ex", "Hills", 1, 3, 0.25), height: slider("alt", "Height", 0.3, 3.5, 0.01) };
+    trees: slider("tr", "Trees", 0, 100, 5), scrub: slider("sc", "Scrub", 0, 100, 5), hills: slider("ex", "Hills", 1, 3, 0.25), height: slider("alt", "Height", 0.3, 3.5, 0.01) };
+  $("ground").innerHTML = `<div class="bubbles">` + GNAMES.map(([k, t, im]) => `<button data-gr="${k}" aria-pressed="${k === ground}"><img src="${im}" alt="">${t}</button>`).join("") + `</div>`;
   $("map").innerHTML = Object.keys(ICON).map(k => `<div class="slot"><button class="ico" data-tray="${k}" aria-label="${LABEL[k]}" aria-expanded="false"><svg viewBox="0 0 24 24">${ICON[k]}</svg></button><div class="tray" data-of="${k}" hidden>${TRAY[k]}</div></div>`).join("");
   function tray(k) { for (const t of $("map").querySelectorAll(".tray")) { t.hidden = t.dataset.of !== k; t.previousSibling.setAttribute("aria-expanded", t.dataset.of === k); }
     if (k === "height") syncSliders(); }
-  const iconLit = () => { $("map").querySelector("[data-tray=trees]").classList.toggle("lit", state.treeOp > 0);
+  const iconLit = () => { $("map").querySelector("[data-tray=trees]").classList.toggle("lit", state.treeOp > 0); $("map").querySelector("[data-tray=scrub]").classList.toggle("lit", state.scrubOp > 0);
     $("map").querySelector("[data-tray=hills]").classList.toggle("lit", state.exag !== 1); };
   $("map").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return;
     if (b.dataset.tray) { tray(b.getAttribute("aria-expanded") === "true" ? null : b.dataset.tray); return; }
     if (b.dataset.k) { const k = b.dataset.k; state.layers[k] = !state.layers[k]; b.setAttribute("aria-pressed", state.layers[k]);
       if (k === "pins") pinGroup.visible = state.layers.pins; else repaint(); saveSettings(); return; }
-    if (b.dataset.gr) { closeAll(); const g = b.dataset.gr; if (g === ground) return;
-      for (const x of $("map").querySelectorAll("[data-gr]")) x.setAttribute("aria-pressed", x === b);
+    if (b.dataset.t) { trailOff[b.dataset.t] = !trailOff[b.dataset.t]; b.setAttribute("aria-pressed", !trailOff[b.dataset.t]); saveSettings(); repaint(); } });
+  $("ground").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return;
+    { closeAll(); const g = b.dataset.gr; if (g === ground) return;
+      for (const x of $("ground").querySelectorAll("[data-gr]")) x.setAttribute("aria-pressed", x === b);
       $("res").textContent = "Loading the " + b.textContent.toLowerCase() + " picture…";
       try { await wholeFor(g); } catch (err) { b.setAttribute("aria-pressed", false); $("res").textContent = "That picture did not load"; return; }
       if (b.getAttribute("aria-pressed") !== "true") return;  // another choice was made while this one loaded
@@ -700,7 +694,13 @@ async function main() {
   $("tr").addEventListener("input", async e => { const v = +e.target.value; state.treeOp = v / 100; setTr(v); iconLit(); saveSettings();
     if (v && !veg) { $("trV").textContent = "loading…"; try { await loadVeg(); } catch (err) { $("trV").textContent = "did not load"; return; } setTr(+$("tr").value); }
     vegLook(); dirty = true; });
-  if (state.treeOp > 0) loadVeg().catch(() => {});
+  // scrub and brush: its own slider, the same way
+  const setSc = v => { $("scV").textContent = v ? v + "%" : "off"; };
+  $("sc").value = Math.round(state.scrubOp * 100); setSc(+$("sc").value);
+  $("sc").addEventListener("input", async e => { const v = +e.target.value; state.scrubOp = v / 100; setSc(v); iconLit(); saveSettings();
+    if (v && !veg) { $("scV").textContent = "loading…"; try { await loadVeg(); } catch (err) { $("scV").textContent = "did not load"; return; } setSc(+$("sc").value); }
+    vegLook(); dirty = true; });
+  if (state.treeOp > 0 || state.scrubOp > 0) loadVeg().catch(() => {});
   // height above the ground (2 m to 3 km, spaced so low heights get most of the travel); it follows the camera while its tray is open
   const fmtAlt = a => a < 1000 ? Math.round(a) + " m" : (a / 1000).toFixed(1) + " km";
   function syncSliders() { const a = aboveGround(); $("alt").value = Math.log10(a); $("altV").textContent = fmtAlt(a); }
@@ -797,7 +797,7 @@ async function main() {
   const HELP = touch ? [["Drag", "look around"], ["Two fingers", "slide the land"], ["Pinch", "move closer or back"], ["Double-tap", "fly to that spot"]]
     : [["Drag", "look around"], ["Right-drag", "slide the land"], ["Scroll wheel", "move closer or back"], ["Double-click", "fly to that spot"], ["W A S D", "walk; Q and E go down and up"]];
   $("help").innerHTML = `<b>Moving around</b><ul>${HELP.map(([a, b]) => `<li>${a}<span>${b}</span></li>`).join("")}</ul>
-    <div class="lab" style="margin-bottom:10px">Trails, Map and Places sit along the bottom. Tap a trail to see its name.</div><button class="ok">Got it</button>`;
+    <div class="lab" style="margin-bottom:10px">Map, Features and Places sit along the bottom. Tap a trail to see its name.</div><button class="ok">Got it</button>`;
   function closeHelp() { $("help").hidden = true; }
   $("help").addEventListener("click", e => { if (e.target.closest(".ok")) closeHelp(); });
   $("helpBtn").addEventListener("click", () => { $("help").hidden = !$("help").hidden; });

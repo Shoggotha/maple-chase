@@ -4,13 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Maple Chase · Windham, Vermont</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="icon" href="icon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-title" content="Maple Chase">
+<meta name="theme-color" content="#101314">
 <style>
 /* VOICE quiet field instrument, the lidar is the subject
    IDEA a surveyor's relief model on a dark table
    PICTURE the full-screen terrain itself
    COLOUR near-black ground, grey lidar, the map's own trail colours
    TYPE Figtree; LAYOUT canvas full screen. Controls sit at the edges: a title chip, a compass, three round buttons along the bottom,
-   trail dots down the left edge, map icons up the right edge and a row of place names above the buttons */
+   map pictures above the buttons, feature icons up the right edge and a row of place names above the buttons */
 :root{color-scheme:dark;--bg:#101314;--panel:rgba(16,19,20,.82);--ink:#eef0ee;--mute:#a7adaa;--line:rgba(255,255,255,.14);--acc:#ffb400;
   --top:max(10px,env(safe-area-inset-top));--bot:max(10px,env(safe-area-inset-bottom));--l:max(10px,env(safe-area-inset-left));--r:max(10px,env(safe-area-inset-right))}
 *{box-sizing:border-box;min-width:0}
@@ -35,17 +41,12 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 #dock .ic{width:48px;height:48px;border-radius:50%;background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(6px);display:grid;place-items:center;transition:background .15s}
 #dock svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 #dock button[aria-expanded=true] .ic{background:var(--ink);color:#111}
-/* trays: trail dots down the left edge, map icons up the right edge, place names in a row above the buttons */
+/* trays: map pictures above the buttons, feature icons up the right edge, place names in a row above the buttons */
 .strip{position:fixed;display:flex;transition:transform .2s ease,opacity .2s}
 .strip[hidden]{display:flex;opacity:0;pointer-events:none}
-#trails{left:var(--l);top:calc(var(--top) + 64px);flex-direction:column;gap:8px}
-#trails[hidden]{transform:translateX(-140%)}
-.dot{width:40px;height:40px;border-radius:50%;background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(6px);display:grid;place-items:center;position:relative}
-.dot i{width:18px;height:18px;border-radius:50%;box-shadow:0 0 0 1px rgba(30,25,20,.5)}
-.dot[aria-pressed=false]{opacity:.5}.dot[aria-pressed=false] i{opacity:.25}
-.tag{position:absolute;left:46px;top:50%;transform:translateY(-50%);white-space:nowrap;background:var(--panel);border-radius:8px;padding:2px 8px;font-size:13px;opacity:0;transition:opacity .3s;pointer-events:none}
-.dot.named .tag{opacity:1}
-@media(hover:hover){.dot:hover .tag{opacity:1}}
+#ground{left:50%;transform:translateX(-50%);bottom:calc(var(--bot) + 82px);background:var(--panel);border:1px solid var(--line);border-radius:28px;padding:9px 12px;backdrop-filter:blur(6px)}
+#ground[hidden]{transform:translate(-50%,24px)}
+#ground .bubbles{gap:12px}#ground .bubbles button{width:60px;font-size:12px}#ground .bubbles img{width:54px;height:54px}
 #map{right:var(--r);bottom:calc(var(--bot) + 82px);flex-direction:column;gap:8px}
 #map[hidden]{transform:translateX(140%)}
 .slot{position:relative}
@@ -84,7 +85,8 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 #help ul{margin:0 0 10px;padding:0;list-style:none;display:grid;gap:5px}
 #help li{display:grid;grid-template-columns:104px 1fr;gap:8px}#help li span{color:var(--mute)}
 #help .ok{width:100%;min-height:40px;border-radius:20px;background:var(--ink);color:#111;font-weight:700}
-@media(prefers-reduced-motion:reduce){.strip,.tag{transition:none}}
+@media(max-height:560px){#here{top:var(--top);right:calc(var(--r) + 54px)}}
+@media(prefers-reduced-motion:reduce){.strip{transition:none}}
 </style>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;700&display=swap">
 </head>
@@ -93,19 +95,19 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 <div class="chip"><div><b>Maple Chase</b><span id="res">Windham · Vermont</span></div><button id="helpBtn" aria-label="How to move around">?</button></div>
 <button id="compass" aria-label="Turn to face north"><svg viewBox="-15 -15 30 30" aria-hidden="true"><g id="needle"><path d="M0 -12 L4 0 L-4 0Z" fill="#ff5a4a"/><path d="M0 12 L4 0 L-4 0Z" fill="#cfd3d1"/></g></svg></button>
 <button id="here" aria-label="Show where I am" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M12 2v3.5M12 18.5V22M2 12h3.5M18.5 12H22"/></svg></button>
-<div id="trails" class="strip" aria-label="Trails" hidden></div>
-<div id="map" class="strip" aria-label="Map" hidden></div>
+<div id="ground" class="strip" aria-label="Map picture" hidden></div>
+<div id="map" class="strip" aria-label="Map features" hidden></div>
 <div id="places" class="strip" aria-label="Places" hidden></div>
 <div id="toast" hidden></div>
 <button id="orbit" class="pill go" hidden></button>
 <div id="help" hidden></div>
 <nav id="dock">
-  <button data-open="trails" aria-expanded="false"><span class="ic"><svg viewBox="0 0 24 24"><path d="M4 20c3-4 1-8 5-10s7 0 11-6"/><circle cx="4" cy="20" r="1.5"/></svg></span>Trails</button>
-  <button data-open="map" aria-expanded="false"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 3 2 8l10 5 10-5z"/><path d="m2 12 10 5 10-5"/><path d="m2 16 10 5 10-5"/></svg></span>Map</button>
+  <button data-open="ground" aria-expanded="false"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 3 2 8l10 5 10-5z"/><path d="m2 12 10 5 10-5"/><path d="m2 16 10 5 10-5"/></svg></span>Map</button>
+  <button data-open="map" aria-expanded="false"><span class="ic"><svg viewBox="0 0 24 24"><path d="M4 20c3-4 1-8 5-10s7 0 11-6"/><circle cx="4" cy="20" r="1.5"/><circle cx="20" cy="4" r="1.5"/></svg></span>Features</button>
   <button data-open="places" aria-expanded="false"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 21s-6.5-6.1-6.5-11a6.5 6.5 0 0 1 13 0c0 4.9-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/></svg></span>Places</button>
 </nav>
 <div id="load"><div><b>Loading the map</b><div id="bar"><i></i></div><div class="lab" id="lt">Starting</div></div></div>
 <script src="vendor/three.min.js"></script>
-<script src="viewer.js?v=20261219g"></script>
+<script src="viewer.js?v=20261219h"></script>
 </body>
 </html>
