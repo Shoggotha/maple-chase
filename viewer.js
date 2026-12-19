@@ -2,17 +2,20 @@
 // for the full 35 cm lidar (heights and shading) near the camera. Tree tops float above it.
 {
 const $ = id => document.getElementById(id);
+// installing as an app: keep Chrome's install window for the button in the info card; the service worker keeps the map usable without signal
+window.installAsk = null; addEventListener("beforeinstallprompt", e => { window.installAsk = e; }); addEventListener("appinstalled", () => { window.installAsk = null; });
+if ("serviceWorker" in navigator && location.hostname.endsWith("github.io")) navigator.serviceWorker.register("sw.js").catch(() => {});
 const TEX_W = 2240, TEX_H = 4096, CELL = 0.35;
 const PLACES = [];
 // settings: a first visit starts from these defaults (summer photo, every trail, the property line and place names, hills
 // stretched 1.5×, trees off). Every change after that is saved in this browser and comes back on the next visit.
 const DEFAULTS = { ground: "u", exag: 1.5, treeOp: 0, trailOff: {},
-  layers: { trails: true, possible: true, walls: false, streams: false, property: true, contours: false, pins: true } };
+  layers: { trails: true, possible: true, walls: false, streams: false, property: true, contours: false, pins: true, buildings: true } };
 let saved = {}; try { saved = JSON.parse(localStorage.getItem("mc-settings") || "{}") || {}; } catch (e) {}
 try { for (const k of ["mc-layers", "mc-trails", "mc-open", "mc-ground"]) localStorage.removeItem(k); } catch (e) {}
 const trailOff = { ...DEFAULTS.trailOff, ...(saved.trailOff || {}) };
 const state = { exag: 1, treeOp: typeof saved.treeOp === "number" ? saved.treeOp : DEFAULTS.treeOp, scrubOp: typeof saved.scrubOp === "number" ? saved.scrubOp : saved.treeOp > 0 ? 1 : 0,
-  layers: { ...DEFAULTS.layers, mask: true, buildings: true } };
+  layers: { ...DEFAULTS.layers, mask: true } };
 for (const k in DEFAULTS.layers) if (saved.layers && typeof saved.layers[k] === "boolean") state.layers[k] = saved.layers[k];
 const wantExag = typeof saved.exag === "number" ? saved.exag : DEFAULTS.exag;
 const settings = { ground: saved.ground || DEFAULTS.ground };
@@ -72,6 +75,7 @@ async function main() {
   // ---- map drawing, shared by the whole-property texture and each 35 cm tile ----
   const col = name => map.colours[name] || (/driveway/i.test(name) ? "#3c3c3c" : "#e6007e");
   const L = map.lines, isPossible = t => t.name === "possible trail", MM = 6;  // canvas pixels per print millimetre on the whole-property texture (the print widths, scaled up to read on a screen)
+  let slim = 1;  // trails are drawn a third as wide while you walk one, so the ground shows
   function paint(g, w, h, ox, on, sx, sy, base, k) {
     const X = x => (x - ox) * sx, Y = y => (Hm - y - on) * sy;
     g.setLineDash([]); g.drawImage(base, 0, 0, w, h);
@@ -101,10 +105,10 @@ async function main() {
       line(pt, "rgba(38,26,52,.67)", 0.82, [0.01, 1.15], "round"); line(pt, "rgb(214,182,255)", 0.52, [0.01, 1.15], "round"); }
     if (lay.trails) { const on = L.trails.filter(t => !isPossible(t) && !drive(t) && !trailOff[t.name] && !(t.name.includes("+") && trailOff[t.name.split(" + ")[1]]));
       // every edge first, then every colour, so nothing stacks where trails meet: a hairline dark edge on each blaze-colour dash
-      for (const t of on) line([t], "rgb(58,50,40)", 0.98, t.name.includes("+") ? null : [3, 1.2], "butt");
+      for (const t of on) line([t], "rgb(58,50,40)", 0.98 * slim, t.name.includes("+") ? null : [3, 1.2], "butt");
       for (const t of on) { if (t.name.includes("+")) { const [a, b2] = t.name.split(" + ");  // shared stretch: the two trails' colours take turns
-          line([t], col(a), 0.78, [3, 3], "butt"); line([t], col(b2), 0.78, [3, 3], "butt", 3); }
-        else line([t], col(t.name), 0.78, [3, 1.2], "butt"); } }
+          line([t], col(a), 0.78 * slim, [3, 3], "butt"); line([t], col(b2), 0.78 * slim, [3, 3], "butt", 3); }
+        else line([t], col(t.name), 0.78 * slim, [3, 1.2], "butt"); } }
   }
 
   // ---- coarse ground, one mesh per tile, sharing one whole-property texture ----
@@ -223,6 +227,7 @@ async function main() {
         void main() { vP = position; vN = normal; vI = info; vC = pow(tint, vec3(2.2)); gl_Position = projectionMatrix * viewMatrix * vec4(position.x, position.y + gy * uE, position.z, 1.0); }`,
       fragmentShader: `uniform sampler2D tex, leaf; uniform vec2 o0; uniform float uOp; varying vec3 vP, vN, vC; varying vec4 vI;
         void main() {
+          if (gl_FragCoord.w > 0.7) discard;  // within 1.4 m of the eye
           vec3 n = normalize(gl_FrontFacing ? vN : -vN); float sun = max(0.0, dot(n, vec3(-0.46, 0.79, 0.40)));
           if (vI.w > 0.5) { float b = 0.75 + 0.25 * sin(atan(vN.z, vN.x) * 9.0 + sin(vP.y * 1.7) * 1.5) * sin(vP.y * 3.1 + vP.x); gl_FragColor = vec4(vC * b * (0.45 + 0.8 * sun), uOp); }
           else {
@@ -244,12 +249,12 @@ async function main() {
     if (scrub) for (const o of list) { const x = scrubData.getUint16(o, true) / 25, n = Hm - scrubData.getUint16(o + 2, true) / 25, h = scrubData.getUint8(o + 4) / 50, r = scrubData.getUint8(o + 5) / 50, g = gAt(x, n), v0 = P.length / 3, X0 = x - W / 2, Z0 = n - Hm / 2, c = [96, 112, 62], m = near ? 6 : 5, RG = near ? [[0.6, 0.74], [1.05, 0.04]] : [[1.1, 0.4]];
       v3_(X0, h, Z0, g, 0, 0.95, 0, c); for (const [f, up] of RG) for (let s = 0; s < m; s++) { const a = s / m * 2 * Math.PI + bend(o), j = 1 + (bend(o + s * 3 + f * 9) - 0.5) * 0.5; v3_(X0 + Math.cos(a) * r * f * j, h * (up + (bend(o + s * 5 + f * 7) - 0.5) * 0.3), Z0 + Math.sin(a) * r * f * j, g, f * (near ? 0.95 : 0.6), 0.95, 0, c); }
       for (let s = 0; s < m; s++) { const t = (s + 1) % m, p = v0 + 1, q = p + m; X.push(v0, p + t, p + s); if (near) X.push(p + s, p + t, q + t, p + s, q + t, q + s); } }
-    else for (const o of list) { const x = dv.getUint16(o, true) / 25, n = Hm - dv.getUint16(o + 2, true) / 25, h = dv.getUint16(o + 4, true) / 100, b = dv.getUint16(o + 6, true) / 100, kk = dv.getUint8(o + 8), ev = kk >> 4, K = kk & 15, c = [dv.getUint8(o + 9), dv.getUint8(o + 10), dv.getUint8(o + 11)], g = gAt(x, n), X0 = x - W / 2, Z0 = n - Hm / 2, KN = near ? K : 1, D = (h - b) / KN, rings = ev ? EVER : HARD;
+    else for (const o of list) { const x = dv.getUint16(o, true) / 25, n = Hm - dv.getUint16(o + 2, true) / 25, h = dv.getUint16(o + 4, true) / 100, b = dv.getUint16(o + 6, true) / 100, kk = dv.getUint8(o + 8), ev = (kk >> 4) & 1, K = kk & 15, c = [dv.getUint8(o + 9), dv.getUint8(o + 10), dv.getUint8(o + 11)], g = gAt(x, n), X0 = x - W / 2, Z0 = n - Hm / 2, KN = near ? K : 1, D = (h - b) / KN, rings = ev ? EVER : HARD;
       for (let k = 0; k < KN; k++) { const v0 = P.length / 3, lv = (k + 1) / KN, z = b + D * k; v3_(X0, z + D * (k === KN - 1 ? 1 : 1.12), Z0, g, 0, lv, 0, c);
         for (const [f, up] of rings) for (let s = 0; s < S; s++) { const a = s / S * 2 * Math.PI, sr = s / S * SIDES, i0 = Math.floor(sr), w = sr - i0, rr = (dv.getUint8(o + 12 + k * SIDES + i0 % SIDES) * (1 - w) + dv.getUint8(o + 12 + k * SIDES + (i0 + 1) % SIDES) * w) / 20, j = 1 + (bend(o + s * 3 + k * 31) - 0.5) * (near ? 0.34 : 0.2);
           v3_(X0 + Math.cos(a) * rr * f * j * 1.05, z + D * (up + (bend(o + s * 7 + k * 17 + f * 5) - 0.5) * 0.22), Z0 + Math.sin(a) * rr * f * j * 1.05, g, f, lv, 0, c); }
         for (let s = 0; s < S; s++) { const t = (s + 1) % S; X.push(v0, v0 + 1 + t, v0 + 1 + s); for (let r = 1; r < rings.length; r++) { const p = v0 + 1 + (r - 1) * S, q = p + S; X.push(p + s, p + t, q + t, p + s, q + t, q + s); } } }
-      if (near && h > 4) { const v0 = P.length / 3, r = Math.min(0.32, 0.06 + 0.01 * h), bk = ev ? [92, 74, 58] : [122, 114, 104], topY = b + (h - b) * 0.6; for (const [y, w] of [[-0.6, 1.25], [1.2, 1], [topY, 0.45]]) for (let s = 0; s < 6; s++) v3_(X0 + Math.cos(s * 1.0472) * r * w, y, Z0 + Math.sin(s * 1.0472) * r * w, g, 0, 0.5, 1, bk);
+      if (near && h > 4 && !(kk & 32)) { const v0 = P.length / 3, r = Math.min(0.32, 0.06 + 0.01 * h), bk = ev ? [92, 74, 58] : [122, 114, 104], topY = b + (h - b) * 0.6; for (const [y, w] of [[-0.6, 1.25], [1.2, 1], [topY, 0.45]]) for (let s = 0; s < 6; s++) v3_(X0 + Math.cos(s * 1.0472) * r * w, y, Z0 + Math.sin(s * 1.0472) * r * w, g, 0, 0.5, 1, bk);
         for (const r_ of [0, 6]) for (let s = 0; s < 6; s++) { const p = v0 + r_ + s, q = v0 + r_ + (s + 1) % 6; X.push(p, p + 6, q, q, p + 6, q + 6); } } }
     const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute(P, 3)); geo.setIndex(X); geo.computeVertexNormals();
     geo.setAttribute("gy", new THREE.Float32BufferAttribute(G, 1)); geo.setAttribute("info", new THREE.Uint8BufferAttribute(I, 4, true)); geo.setAttribute("tint", new THREE.Uint8BufferAttribute(C, 3, true));
@@ -282,7 +287,7 @@ async function main() {
   // each building's walls. Roof colour is the median of the 2024 leaf-off photo over the roof. Each footprint cell is one roof square. A corner averages the cells around it that sit within 0.5 m of this cell,
   // so roof planes stay smooth and a step between roof levels stays a step. Walls drop from the roof edge to the bare earth.
   // The house and barn are painted from family photos and the cabin from a description (below); the long building keeps plain light grey walls.
-  const bldGroup = new THREE.Group(); scene.add(bldGroup);
+  const bldGroup = new THREE.Group(); bldGroup.visible = state.layers.buildings; scene.add(bldGroup);
   const BL = new THREE.Vector3(-0.6, 0.5, 0.5).normalize();  // the buildings' own light, from the south-west, so each face shows
   // painted walls and metal roofs for the house and barn, from the family's photos. The real window positions are not in
   // the data, so house windows repeat every 4 m along each wall; corner boards go on the ends of each wall run. The barn's
@@ -660,30 +665,31 @@ async function main() {
   const TRAILS = [...new Set(L.trails.map(t => t.name))].filter(n => !/driveway|\+/i.test(n) && n !== "possible trail");
   const dashSw = (c, on, off) => `repeating-linear-gradient(90deg,${c} 0 ${on}px,transparent ${on}px ${on + off}px)`;
 
-  // Map: the ground picture. Features: six icons. Trails opens the legend, where a tap turns a trail on or off; lines opens five
-  // toggles; trees, scrub, hills and height each open a slider.
+  // Map: the ground picture. Features: five icons. Trees and shrubs share one, with a slider each. Trails opens the
+  // legend, where a tap turns a trail on or off and the button beside it walks the camera along it; lines opens six toggles.
   const GNAMES = [["lidar", "Lidar", "g_lidar.jpg"], ["u", "Summer", "g_u.jpg"], ["s", "Fall", "g_s.jpg"], ["w", "Winter", "g_w.jpg"]];
   const LINES = [["property", "Property line", "rgba(150,30,30,.6)"], ["walls", "Stone walls", dashSw("rgba(240,236,226,.85)", 4, 4)], ["streams", "Streams", "rgb(30,95,185)"],
-    ["contours", "Contours", "#6e4623"], ["pins", "Place names", "#ffb400"]];
-  const ICON = { trails: '<path d="M4 20c3-4 1-8 5-10s7 0 11-6"/><circle cx="4" cy="20" r="1.5"/>', lines: '<path d="M3 17l5-5 4 3 9-9"/><path d="M3 21h18"/>',
-    trees: '<path d="M12 3 6 12h3l-4 6h14l-4-6h3z"/><path d="M12 18v3"/>', scrub: '<path d="M3 19c0-4 2-6 4-6 .5-3 2.5-5 5-5s4.5 2 5 5c2 0 4 2 4 6z"/><path d="M9 19v-3M12 19v-5M15 19v-3"/>', hills: '<path d="M2 19l6-9 4 5 3-4 7 8z"/>', height: '<path d="M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4"/>' };
-  const LABEL = { trails: "Trails", lines: "Lines and names", trees: "Trees", scrub: "Scrub and brush", hills: "Hills stretched", height: "Height above ground" };
+    ["contours", "Contours", "#6e4623"], ["pins", "Place names", "#ffb400"], ["buildings", "Building models", "#f1dd8f"]];
+  const ICON = { veg: '<path d="M9 3 4 11h2.5l-3.5 5.5h12L11.5 11H14z"/><path d="M9 16.5V21"/><path d="M15 21c-.5-3 1-4.5 2.800-4.5S21.5 18 21 21z"/><path d="M3 21h18"/>', trails: '<path d="M4 20c3-4 1-8 5-10s7 0 11-6"/><circle cx="4" cy="20" r="1.5"/>', lines: '<path d="M3 17l5-5 4 3 9-9"/><path d="M3 21h18"/>',
+    hills: '<path d="M2 19l6-9 4 5 3-4 7 8z"/>', height: '<path d="M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4"/>' };
+  const LABEL = { trails: "Trails", lines: "Lines, names and buildings", veg: "Trees and shrubs", hills: "Hills stretched", height: "Height above ground" };
   const slider = (id, label, min, max, step) => `<label class="sl"><span>${label}</span><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" aria-label="${label}"><b id="${id}V"></b></label>`;
   const TRAY = {
-    trails: `<div class="stack">` + TRAILS.map(n => `<button class="tog" data-t="${n}" aria-pressed="${!trailOff[n]}"><i class="sw" style="background:${col(n)}"></i>${n}</button>`).join("") +
+    trails: `<div class="stack">` + TRAILS.map(n => `<div class="row"><button class="tog" data-t="${n}" aria-pressed="${!trailOff[n]}"><i class="sw" style="background:${col(n)}"></i>${n}</button><button class="goo" data-walk="${n}" aria-label="Walk ${n}"><svg viewBox="0 0 24 24"><circle cx="13" cy="4" r="1.8"/><path d="M12.5 8l-1 6 3 3 1 5M11.5 14l-2 4-3 3M12.5 8l-4 2-1 3.5M12.5 8l2.5 3.5 3.5 1"/></svg></button></div>`).join("") +
       `<button class="tog" data-k="possible" aria-pressed="${state.layers.possible}"><i class="sw" style="background:${dashSw("rgb(214,182,255)", 3, 4)}"></i>Possible trail</button></div>`,
     lines: `<div class="stack">` + LINES.map(([k, t, c]) => `<button class="tog" data-k="${k}" aria-pressed="${state.layers[k]}"><i class="sw" style="background:${c}"></i>${t}</button>`).join("") + `</div>`,
-    trees: slider("tr", "Trees", 0, 100, 5), scrub: slider("sc", "Scrub", 0, 100, 5), hills: slider("ex", "Hills", 1, 3, 0.25), height: slider("alt", "Height", 0.3, 3.5, 0.01) };
+    veg: slider("tr", "Trees", 0, 100, 5) + slider("sc", "Shrubs", 0, 100, 5), hills: slider("ex", "Hills", 1, 3, 0.25), height: slider("alt", "Height", 0.3, 3.5, 0.01) };
   $("ground").innerHTML = `<div class="bubbles">` + GNAMES.map(([k, t, im]) => `<button data-gr="${k}" aria-pressed="${k === ground}"><img src="${im}" alt="">${t}</button>`).join("") + `</div>`;
   $("map").innerHTML = Object.keys(ICON).map(k => `<div class="slot"><button class="ico" data-tray="${k}" aria-label="${LABEL[k]}" aria-expanded="false"><svg viewBox="0 0 24 24">${ICON[k]}</svg></button><div class="tray" data-of="${k}" hidden>${TRAY[k]}</div></div>`).join("");
   function tray(k) { for (const t of $("map").querySelectorAll(".tray")) { t.hidden = t.dataset.of !== k; t.previousSibling.setAttribute("aria-expanded", t.dataset.of === k); }
     if (k === "height") syncSliders(); }
-  const iconLit = () => { $("map").querySelector("[data-tray=trees]").classList.toggle("lit", state.treeOp > 0); $("map").querySelector("[data-tray=scrub]").classList.toggle("lit", state.scrubOp > 0);
+  const iconLit = () => { $("map").querySelector("[data-tray=veg]").classList.toggle("lit", state.treeOp > 0 || state.scrubOp > 0);
     $("map").querySelector("[data-tray=hills]").classList.toggle("lit", state.exag !== 1); };
   $("map").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return;
     if (b.dataset.tray) { tray(b.getAttribute("aria-expanded") === "true" ? null : b.dataset.tray); return; }
     if (b.dataset.k) { const k = b.dataset.k; state.layers[k] = !state.layers[k]; b.setAttribute("aria-pressed", state.layers[k]);
-      if (k === "pins") pinGroup.visible = state.layers.pins; else repaint(); saveSettings(); return; }
+      if (k === "pins") pinGroup.visible = state.layers.pins; else if (k === "buildings") bldGroup.visible = state.layers.buildings; else repaint(); saveSettings(); return; }
+    if (b.dataset.walk) { closeAll(); startWalk(b.dataset.walk); return; }
     if (b.dataset.t) { trailOff[b.dataset.t] = !trailOff[b.dataset.t]; b.setAttribute("aria-pressed", !trailOff[b.dataset.t]); saveSettings(); repaint(); } });
   $("ground").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return;
     { closeAll(); const g = b.dataset.gr; if (g === ground) return;
@@ -764,6 +770,38 @@ async function main() {
       if (now - s > dur) { anim = null; orbiting = false; offerOrbit(o); } };
   });
 
+  // ---- walk a trail: the camera goes along it at eye height, looking where the trail leads. Dragging looks around without
+  // stopping; the view swings back ahead a moment after you let go. The bar at the bottom pauses, changes speed or ends it.
+  let walk = null;
+  function trailPath(name) {  // one line through all of a trail's pieces: the order and directions that leave the shortest gaps, as points 2 m apart
+    const all = L.trails.filter(t => t.name.split(" + ").includes(name)).map(t => t.pts);
+    const D = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]), size = p => p.reduce((d, v, q) => q ? d + D(v, p[q - 1]) : 0, 0), ends = p => [p[0], p[p.length - 1]]; let best = null;
+    const S = all.filter(p => { const d = size(p); return d > 5 && (d > 40 || all.some(o => o !== p && ends(o).some(a => ends(p).some(b => D(a, b) < 12)))); });  // short side spurs left out
+    for (let f = 0; f < S.length; f++) for (const rev of [0, 1]) { const left = S.slice(), run = [rev ? S[f].slice().reverse() : S[f]]; left.splice(f, 1); let gap = 0;
+      while (left.length) { const end = run[run.length - 1][run[run.length - 1].length - 1]; let k = 0, r = 0, m = Infinity; left.forEach((p, q) => { const a = D(end, p[0]), b = D(end, p[p.length - 1]); if (a < m) { m = a; k = q; r = 0; } if (b < m) { m = b; k = q; r = 1; } }); gap += m; run.push(r ? left[k].slice().reverse() : left[k]); left.splice(k, 1); }
+      if (!best || gap < best.gap) best = { gap, run }; }
+    const raw = []; best.run.forEach((p, q) => p.forEach((v, r) => raw.push([v[0], v[1], q && !r ? D(raw[raw.length - 1], v) : 0])));  // third value: a gap jumped to reach this point
+    const P_ = []; for (let q = 1; q < raw.length; q++) { const a = raw[q - 1], b = raw[q], d = D(a, b), n = Math.max(1, Math.round(d / 2)); for (let k = 0; k < n; k++) { const f = k / n; P_.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, b[2] > 20 ? Math.min(14, b[2] * 0.25) * Math.sin(f * Math.PI) : 0]); } }  // over a gap the camera lifts and settles again
+    const last = raw[raw.length - 1]; P_.push([last[0], last[1], 0]); const at_ = q => P_[Math.max(0, Math.min(P_.length - 1, q))], out = [];
+    for (let q = 0; q < P_.length; q++) { const o = [0, 0, 0]; let w = 0; for (let k = -4; k <= 4; k++) { const v = at_(q + k), g = Math.exp(-k * k / 8); w += g; for (let c = 0; c < 3; c++) o[c] += v[c] * g; } out.push(o.map(v => v / w)); }  // corners rounded off
+    let s = 0; out.forEach((v, q) => { if (q) s += D(v, out[q - 1]); v[3] = s; v[4] = gAt(v[0], Hm - v[1]); }); return out; }
+  function pathAt(P_, s) { let lo = 0, hi = P_.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (P_[m][3] <= s) lo = m; else hi = m; } const a = P_[lo], b = P_[hi], f = Math.min(1, Math.max(0, (s - a[3]) / Math.max(1e-6, b[3] - a[3]))); return a.map((v, k) => v + (b[k] - v) * f); }
+  const walkEye = s => { let z = 0; for (let k = -3; k <= 3; k++) z += pathAt(walk.path, s + k * 1.5)[4]; const p = pathAt(walk.path, s); return w3(p[0], p[1]).setY(Math.max(z / 7, p[4] - 0.4) * state.exag + EYE + 0.1 + p[2]); };
+  function walkAim(s) { const a = walkEye(s), b = walkEye(Math.min(walk.len, s + 9)), c = walkEye(Math.min(walk.len, s + 16)), t = b.clone().lerp(c, 0.5); if (t.distanceTo(a) < 1) return null; const o = lookAt(a, t); o.pitch = o.pitch * 0.7 - 0.06; return o; }
+  function startWalk(name) { stopOrbit(); offerOrbit(null); const path = trailPath(name); slim = 0.33; walk = { name, path, len: path[path.length - 1][3], s: 0, speed: walk ? walk.speed : 1, play: true, ready: false, off: 0, offP: 0 };
+    if (trailOff[name]) { trailOff[name] = false; $("map").querySelector(`[data-t="${name}"]`).setAttribute("aria-pressed", true); saveSettings(); } repaint();
+    const p = walkEye(0), a = walkAim(0), t = p.clone().add(new THREE.Vector3(-Math.sin(a.yaw) * 20, Math.tan(a.pitch) * 20, -Math.cos(a.yaw) * 20)); walk.yaw = a.yaw; walk.pitch = a.pitch; fly(p, t, 1800); walk.fly = anim; walkBar(); }
+  function endWalk(done) { if (!walk) return; const w = walk; walk = null; slim = 1; repaint(); $("walk").hidden = true; if (done) { say(`That's the end of ${w.name}.`); offerOrbit({ stand: camera.position.clone() }); } }
+  function walkBar() { $("walk").hidden = !walk; if (!walk) return; $("walk").querySelector("b").textContent = walk.name; const b = $("walk").querySelectorAll("button"); b[0].textContent = walk.play ? "❚❚" : "▶"; b[0].setAttribute("aria-label", walk.play ? "Pause" : "Go on"); b[1].textContent = walk.speed + "×"; }
+  $("walk").addEventListener("click", e => { const b = e.target.closest("button"); if (!b || !walk) return; if (b.dataset.w === "stop") { endWalk(); return; } if (b.dataset.w === "play") walk.play = !walk.play; else walk.speed = walk.speed >= 4 ? 1 : walk.speed * 2; walkBar(); });
+  function walkStep(dt) { if (!walk) return;
+    if (!walk.ready) { if (anim === walk.fly) return; if (anim) { endWalk(); return; } walk.ready = true; }  // still flying to the start
+    if (anim || keys.size) { endWalk(); return; }  // another move was chosen
+    const held = ptrs.size > 0; if (walk.play) walk.s = Math.min(walk.len, walk.s + dt * 4 * walk.speed);  // 4 m a second at 1x, about a run
+    const a = walkAim(walk.s); if (a) { let d = a.yaw - walk.yaw; d -= Math.round(d / (2 * Math.PI)) * 2 * Math.PI; const k = 1 - Math.exp(-dt * 1.6 * Math.sqrt(walk.speed)); walk.yaw += d * k; walk.pitch += (a.pitch - walk.pitch) * k; }
+    if (held || !walk.play) { walk.off = look.yaw - walk.yaw; walk.offP = look.pitch - walk.pitch; } else { const k = Math.exp(-dt * 1.2); walk.off -= Math.round(walk.off / (2 * Math.PI)) * 2 * Math.PI; walk.off *= k; walk.offP *= k; look.yaw = walk.yaw + walk.off; look.pitch = walk.pitch + walk.offP; }
+    camera.position.copy(walkEye(walk.s)); if (walk.play) busy(); if (walk.s >= walk.len) endWalk(true); }
+
   // ---- where am I: a blue dot from the phone's own GPS, with a ring as wide as the phone's stated error. The position stays in
   // this page; nothing is sent anywhere. Latitude and longitude go to map metres with the Vermont state plane projection.
   function toMap(lat, lon) { const D = Math.PI / 180, a = 6378137, f = 1 / 298.257222101, e2 = f * (2 - f), ep = e2 / (1 - e2), k0 = 0.999964286, p = lat * D;
@@ -801,11 +839,21 @@ async function main() {
   const touch = matchMedia("(pointer: coarse)").matches;
   const HELP = touch ? [["Drag", "look around"], ["Two fingers", "slide the land"], ["Pinch", "move closer or back"], ["Double-tap", "fly to that spot"]]
     : [["Drag", "look around"], ["Right-drag", "slide the land"], ["Scroll wheel", "move closer or back"], ["Double-click", "fly to that spot"], ["W A S D", "walk; Q and E go down and up"]];
-  $("help").innerHTML = `<b>Moving around</b><ul>${HELP.map(([a, b]) => `<li>${a}<span>${b}</span></li>`).join("")}</ul>
-    <div class="lab" style="margin-bottom:10px">Map, Features and Places sit along the bottom. Tap a trail to see its name.</div><button class="ok">Got it</button>`;
+  // Installing: Android Chrome hands the page its own install window (installAsk); iPhones never do, so there the button shows the steps.
+  const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1), android = /Android/.test(navigator.userAgent);
+  const installed = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  const STEPS = iOS ? ["Open this page in Safari.", "Tap Share, the square with an arrow pointing up. On newer iPhones it's under the ••• button.", "Scroll down and tap Add to Home Screen, then Add."]
+    : android ? ["Tap the ⋮ menu at the top right. If this page opened inside another app, choose Open in Chrome first.", "Tap Add to Home screen or Install app.", "Tap Install."] : ["Look for the install icon at the right end of the address bar, or open the browser's menu.", "Choose Install Maple Chase."];
+  function helpMain() { $("help").innerHTML = `<b>Moving around</b><ul>${HELP.map(([a, b]) => `<li>${a}<span>${b}</span></li>`).join("")}</ul>
+    <div class="lab" style="margin-bottom:10px">Map, Features and Places sit along the bottom. Tap a trail to see its name.</div>
+    <div class="two">${installed() ? "" : `<button data-h="install">Save to home screen</button>`}<button data-h="reset">Reset to defaults</button></div><button class="ok">Got it</button>`; }
+  function helpSteps() { $("help").innerHTML = `<b>Save to home screen</b><ol id="steps">${STEPS.map(t => `<li>${t}</li>`).join("")}</ol><button class="ok">Got it</button>`; }
+  helpMain();
   function closeHelp() { $("help").hidden = true; }
-  $("help").addEventListener("click", e => { if (e.target.closest(".ok")) closeHelp(); });
-  $("helpBtn").addEventListener("click", () => { $("help").hidden = !$("help").hidden; });
+  $("help").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return; if (b.classList.contains("ok")) { closeHelp(); return; }
+    if (b.dataset.h === "reset") { try { localStorage.removeItem("mc-settings"); } catch (err) {} location.reload(); return; }
+    const ask = window.installAsk; if (!ask) { helpSteps(); return; } window.installAsk = null; closeHelp(); try { await ask.prompt(); } catch (err) { $("help").hidden = false; helpSteps(); } });
+  $("helpBtn").addEventListener("click", () => { helpMain(); $("help").hidden = !$("help").hidden; if (!$("help").hidden) { closeAll(); endWalk(); offerOrbit(null); } });
   $("help").hidden = false;
   // draw only while something moves or changes (taps, layer switches); a slow 2.5 per second redraw picks up tiles as they arrive.
   // A still view then costs the phone almost nothing.
@@ -813,7 +861,7 @@ async function main() {
   for (const ev of ["click", "input", "change", "pointerdown"]) document.addEventListener(ev, redraw, true);
   addEventListener("resize", redraw);
   renderer.setAnimationLoop(now => { const dt = Math.min(0.1, (now - (lastT || now)) / 1000); lastT = now;
-    if (anim) { anim(now); busy(); } keyMove(dt); coast(dt); applyLook(); if (lowNow && now > busyUntil) { lowRes(false); dirty = true; }
+    if (anim) { anim(now); busy(); } keyMove(dt); coast(dt); walkStep(dt); applyLook(); if (lowNow && now > busyUntil) { lowRes(false); dirty = true; }
     if (now - lastLOD > 250) { lastLOD = now; updateLOD(); }
     if (dirty || now < busyUntil || now - lastDraw > 400) { pinFade(); if (!strips.map.hidden && !$("map").querySelector("[data-of=height]").hidden && document.activeElement !== $("alt")) syncSliders(); $("needle").setAttribute("transform", `rotate(${look.yaw * 180 / Math.PI})`); renderer.render(scene, camera); lastDraw = now; dirty = false; } });
   $("load").remove();
