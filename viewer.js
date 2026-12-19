@@ -193,6 +193,15 @@ async function main() {
 
   // ---- tree tops: a see-through surface above the ground (2023 first-return lidar, 1 m) ----
   // One load only: on a slow phone every slider step used to start its own load, each adding a tree layer the slider could no longer reach.
+  // a daylight sky when you are down near the ground, fading to the dark table the model sits on as you rise (full below 30 m, gone by 110 m)
+  { const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+    const u = { uInv: { value: new THREE.Matrix4() }, uT: { value: 0 } }, sky = new THREE.Mesh(geo, new THREE.ShaderMaterial({ uniforms: u, depthTest: false, depthWrite: false,
+      vertexShader: `uniform mat4 uInv; varying vec3 vDir; void main() { gl_Position = vec4(position.xy, 0.5, 1.0); vDir = (uInv * vec4(position.xy, 1.0, 1.0)).xyz; }`,
+      fragmentShader: `uniform float uT; varying vec3 vDir; void main() { float h = normalize(vDir).y; vec3 c = mix(vec3(0.83, 0.88, 0.90), vec3(0.40, 0.60, 0.82), pow(clamp(h * 1.15, 0.0, 1.0), 0.6)); gl_FragColor = vec4(mix(vec3(0.0627, 0.0745, 0.0784), c, uT), 1.0); }` }));
+    sky.frustumCulled = false; sky.renderOrder = -1000; const rot = new THREE.Matrix4();
+    sky.onBeforeRender = (r, sc, cam) => { const q = cam.position, x = Math.min(W, Math.max(0, q.x + W / 2)), n = Math.min(Hm, Math.max(0, q.z + Hm / 2)), t = Math.min(1, Math.max(0, (110 - (q.y - gAt(x, n) * state.exag)) / 80));
+      u.uT.value = t * t * (3 - 2 * t); rot.extractRotation(cam.matrixWorld); u.uInv.value.multiplyMatrices(rot, cam.projectionMatrixInverse); sky.material.uniformsNeedUpdate = true; };
+    scene.add(sky); }
   let veg = null, canopy = null, vegLoading = null;
   function loadVeg() {
     if (!vegLoading) vegLoading = buildVeg().catch(err => { vegLoading = null; throw err; });
