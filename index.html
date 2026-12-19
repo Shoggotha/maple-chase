@@ -23,6 +23,9 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 #helpBtn{flex:none;width:32px;height:32px;border-radius:50%;border:1px solid var(--line);color:var(--mute);font-weight:700}
 #compass{position:fixed;right:var(--r);top:var(--top);width:44px;height:44px;border-radius:50%;background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(6px);display:grid;place-items:center}
 #compass svg{width:30px;height:30px}
+#here{position:fixed;right:var(--r);top:calc(var(--top) + 54px);width:44px;height:44px;border-radius:50%;background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(6px);display:grid;place-items:center}
+#here svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+#here[aria-pressed=true]{color:#4da3ff;border-color:#4da3ff}#here.wait svg{animation:wait 1s ease-in-out infinite alternate}@keyframes wait{to{opacity:.3}}
 #load{position:fixed;inset:0;display:grid;place-items:center;background:var(--bg);z-index:9;text-align:center;padding:24px}
 #bar{width:220px;height:6px;border-radius:3px;background:var(--line);margin:14px auto 0;overflow:hidden}#bar i{display:block;height:100%;width:0;background:var(--acc)}
 .lab{color:var(--mute);font-size:13px}
@@ -89,6 +92,7 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 <canvas id="c"></canvas>
 <div class="chip"><div><b>Maple Chase</b><span id="res">Windham · Vermont</span></div><button id="helpBtn" aria-label="How to move around">?</button></div>
 <button id="compass" aria-label="Turn to face north"><svg viewBox="-15 -15 30 30" aria-hidden="true"><g id="needle"><path d="M0 -12 L4 0 L-4 0Z" fill="#ff5a4a"/><path d="M0 12 L4 0 L-4 0Z" fill="#cfd3d1"/></g></svg></button>
+<button id="here" aria-label="Show where I am" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M12 2v3.5M12 18.5V22M2 12h3.5M18.5 12H22"/></svg></button>
 <div id="trails" class="strip" aria-label="Trails" hidden></div>
 <div id="map" class="strip" aria-label="Map" hidden></div>
 <div id="places" class="strip" aria-label="Places" hidden></div>
@@ -102,6 +106,6 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 </nav>
 <div id="load"><div><b>Loading the map</b><div id="bar"><i></i></div><div class="lab" id="lt">Starting</div></div></div>
 <script src="vendor/three.min.js"></script>
-<script src="viewer.js?v=20261219f"></script>
+<script src="viewer.js?v=20261219g"></script>
 </body>
 </html>
