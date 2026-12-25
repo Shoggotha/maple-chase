@@ -601,6 +601,8 @@ async function main() {
   // mouse wheel: forward and back. Right mouse or shift-drag: slide. Keys: WASD or arrows, Q and E for down and up.
   camera.rotation.order = "YXZ";
   const look = { yaw: 0, pitch: -0.5 }, EYE = 1.7;
+  // looking around by moving the phone (the section further down). live: the phone's own attitude q drives the camera; roll and fov ease back when it stops
+  const phone = { on: false, live: false, q: new THREE.Quaternion(), roll: 0, trim: 0, trimmed: false, follow: null, fly: null };
   const w3 = (x, y, up = 0) => { const p = P(x, Hm - y, gAt(x, Hm - y) * state.exag + snowUp + up); return new THREE.Vector3(p[0], p[1], p[2]); };
   const groundY = v => gAt(v.x + W / 2, v.z + Hm / 2) * state.exag + snowUp;
   const aboveGround = () => Math.max(2, camera.position.y - groundY(camera.position));
@@ -610,7 +612,7 @@ async function main() {
     look.pitch = Math.max(-Math.PI / 2 + 0.01, Math.min(1.2, look.pitch));
     const p = camera.position; p.x = Math.max(-W, Math.min(W, p.x)); p.z = Math.max(-Hm, Math.min(Hm, p.z));
     p.y = Math.min(8000, Math.max(groundY(p) + EYE, p.y));
-    camera.rotation.set(look.pitch, look.yaw, 0);
+    if (phone.live) camera.quaternion.copy(phone.q); else camera.rotation.set(look.pitch, look.yaw, phone.roll);
   }
   const ray = new THREE.Raycaster(), m = new THREE.Vector2();
   function hitAt(nx, ny) { camera.updateMatrixWorld(); m.set(nx, ny); ray.setFromCamera(m, camera);
@@ -649,7 +651,8 @@ async function main() {
     const sp = new THREE.Sprite(new THREE.SpriteMaterial({ fog: false, map: tex, depthTest: false, sizeAttenuation: false, transparent: true }));
     sp.center.set(0.5, 22 / 84); sp.userData = { pl, w: tw, h: 84 }; sp.renderOrder = 10; pinGroup.add(sp);
   }
-  function pinLayout() { const k = 0.42 / Math.max(500, el.clientHeight);
+  const fovK = () => Math.tan(camera.fov * Math.PI / 360) / Math.tan(Math.PI / 8);  // labels keep their size when the view widens
+  function pinLayout() { const k = 0.42 / Math.max(500, el.clientHeight) * fovK();
     for (const sp of pinGroup.children) { const { pl, w, h } = sp.userData; sp.position.copy(w3(pl.x, pl.y, pl.ring ? 2 : 4)); sp.scale.set(w * k, h * k, 1); }
     for (const sp of mineGroup.children) { const { pin, w, h } = sp.userData; sp.position.copy(w3(pin.x, pin.y, 0.3)); sp.scale.set(w * k, h * k, 1); } }
   pinGroup.visible = state.layers.pins; repaint();
@@ -661,6 +664,7 @@ async function main() {
   const ndc = (cx, cy) => { const r = el.getBoundingClientRect(); return [(cx - r.left) / r.width * 2 - 1, -(cy - r.top) / r.height * 2 + 1]; };
   // double-tap or double-click: fly toward that spot, ending a short way off and facing it
   function flyTo(cx, cy) { const hit = hitAt(...ndc(cx, cy)); if (!hit) return;
+    if (phone.on) { standBy(hit); return; }
     const d = camera.position.clone().sub(hit.point); d.setLength(Math.min(d.length() * 0.45, 120)); d.y = Math.max(d.y, 3);
     fly(hit.point.clone().add(d), hit.point.clone(), 800); }
   function move(fw, rt, up) { const f = new THREE.Vector3(-Math.sin(look.yaw), 0, -Math.cos(look.yaw)), r = new THREE.Vector3(Math.cos(look.yaw), 0, -Math.sin(look.yaw));
@@ -689,9 +693,10 @@ async function main() {
     if (ptrs.size === 1) {
       if (p.slide) slideTo(e.clientX, e.clientY);
       else { const k = perPx(), now = performance.now(), dt = Math.max(8, now - (vel.t || now));
+        if (phone.live) { phone.trim += dx * k; phone.trimmed = true; p.x = e.clientX; p.y = e.clientY; return; }  // lines the view up with what is really there
         look.yaw += dx * k; look.pitch += dy * k; const cl = v => Math.max(-0.002, Math.min(0.002, v)); vel.yaw = cl(dx * k / dt); vel.pitch = cl(dy * k / dt); vel.t = now; }
       p.x = e.clientX; p.y = e.clientY;
-    } else if (ptrs.size === 2) { p.x = e.clientX; p.y = e.clientY; const [mx, my, d] = mid();
+    } else if (ptrs.size === 2) { if (phone.follow) { phone.follow = null; phoneBar(); } p.x = e.clientX; p.y = e.clientY; const [mx, my, d] = mid();
       if (pinch[2] > 20 && d > 20 && grab) zoomToward(grab.p, pinch[2] / d);
       slideTo(mx, my); pinch = [mx, my, d]; } });
   const up = e => { if (!ptrs.delete(e.pointerId)) return;
@@ -831,7 +836,7 @@ async function main() {
   // stand a few metres uphill of a spot (a patio's middle), a little above eye height, and look out over it
   function stand(x, y, back, eye, t = downhill(x, y)) { const sx = Math.sin(t), sy = Math.cos(t), p = w3(x - sx * back, y - sy * back, eye),
       to = w3(x + sx * 30, y + sy * 30, 0); fly(p, to, 1400); return { stand: p }; }
-  const cab = buildings.find(b => b.name === "Cabin");
+  const cab = buildings.find(b => b.name === "Cabin"), canTilt = "DeviceOrientationEvent" in window && matchMedia("(pointer: coarse)").matches;
   const VIEWS = [
     { name: "Whole property", go: () => { fly(w3(W / 2 - 700, -900, 1500), w3(W / 2, Hm / 2, 0)); return { around: w3(W / 2, Hm / 2, 0), what: "the property" }; } },
     { name: "House, cabin and barn", go: () => { const k = Math.min(2, Math.max(1, 0.9 / camera.aspect)); fly(w3(homeC[0] + 65 * k, homeC[1] - 120 * k, 65 * k), w3(homeC[0], homeC[1] - 12, 0));
@@ -844,10 +849,11 @@ async function main() {
   ].filter(Boolean);
   const RANK = n => { const i = ["House", "Barn", "Cabin", "Old foundation"].indexOf(n); return i < 0 ? 9 : i; };
   const OBJ = PLACES.slice().sort((a, b) => RANK(a.name) - RANK(b.name));
-  $("places").innerHTML = `<button class="card add">＋ Drop a pin</button>` + VIEWS.map((v, i) => `<button class="card" data-v="${i}">${v.name.replace(/^From the (.)/, (m, c) => c.toUpperCase())}</button>`).join("") + `<button class="card" data-stake hidden>Snow stake</button>` +
+  $("places").innerHTML = `<button class="card add">＋ Drop a pin</button>` + (canTilt ? `<button class="card" data-phone>Look around with your phone</button>` : "") + VIEWS.map((v, i) => `<button class="card" data-v="${i}">${v.name.replace(/^From the (.)/, (m, c) => c.toUpperCase())}</button>`).join("") + `<button class="card" data-stake hidden>Snow stake</button>` +
     OBJ.map((p, i) => `<button class="card" data-o="${i}">${p.name}</button>`).join("");
   $("places").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; closeAll(); stopOrbit();
     if (b.classList.contains("add")) { startPlacing(null); return; }
+    if ("phone" in b.dataset) { if (!phone.on) startPhone(); return; }
     if ("stake" in b.dataset) { offerOrbit(null); goStake(); return; }
     if (b.dataset.pin) { const p = mine.find(q => q.id === b.dataset.pin); goPin(p); return; }
     let o; if (b.dataset.v) o = VIEWS[+b.dataset.v].go(); else { const pl = OBJ[+b.dataset.o]; goPlace(pl); o = { around: w3(pl.x, pl.y, pl.ring ? 0.5 : 3), what: pl.name.replace(/^Old/, "the old").replace(/^(House|Barn|Cabin)$/, s => "the " + s.toLowerCase()) }; }
@@ -856,7 +862,7 @@ async function main() {
   // circling: the camera keeps its height and distance and goes once round the spot in about 40 seconds.
   // Turning round: the camera stays put and turns a full circle in about 30 seconds. Any touch on the map stops either.
   let orbitOffer = null, orbiting = false;
-  function offerOrbit(o) { orbitOffer = o; orbiting = false; $("orbit").hidden = !o; if (o) $("orbit").textContent = o.stand ? "⟳ Look all the way round" : `⟳ Circle ${o.what}`; }
+  function offerOrbit(o) { if (phone.on) o = null; orbitOffer = o; orbiting = false; $("orbit").hidden = !o; if (o) $("orbit").textContent = o.stand ? "⟳ Look all the way round" : `⟳ Circle ${o.what}`; }
   function stopOrbit() { if (orbiting) { orbiting = false; anim = null; } if (orbitOffer) offerOrbit(orbitOffer); }
   function mapTouched() { if (orbiting) stopOrbit(); else offerOrbit(null); }
   $("orbit").addEventListener("click", () => {
@@ -979,7 +985,7 @@ async function main() {
   function say(msg) { const t = $("toast"); t.textContent = msg; t.style.left = "50%"; t.style.top = "45%"; t.style.width = "min(300px, 80vw)"; t.style.textAlign = "center"; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; t.style.width = ""; }, 5000); }
   function placeMe() { if (!me || !meAt) return; const [x, y, r] = meAt, n = Hm - y, p = P(x, n, gAt(x, n) * state.exag + snowUp); me.dot.position.set(p[0], p[1] + 1, p[2]);
     const q = me.ring.geometry.attributes.position; q.setXYZ(0, p[0], p[1] + 0.5, p[2]); for (let k = 0; k <= 48; k++) { const a = k / 48 * 2 * Math.PI, X = Math.min(W, Math.max(0, x + Math.cos(a) * r)), N_ = Math.min(Hm, Math.max(0, n + Math.sin(a) * r)), v = P(X, N_, gAt(X, N_) * state.exag + snowUp); q.setXYZ(k + 1, v[0], v[1] + 0.5, v[2]); } q.needsUpdate = true; dirty = true; }
-  function hereOff() { pinAtFix = false; if (meWatch !== null) navigator.geolocation.clearWatch(meWatch); meWatch = null; meAt = null; if (me) { me.dot.visible = me.ring.visible = false; } $("here").classList.remove("wait"); $("here").setAttribute("aria-pressed", "false"); dirty = true; }
+  function hereOff() { pinAtFix = false; phone.follow = null; phoneBar(); if (meWatch !== null) navigator.geolocation.clearWatch(meWatch); meWatch = null; meAt = null; if (me) { me.dot.visible = me.ring.visible = false; } $("here").classList.remove("wait"); $("here").setAttribute("aria-pressed", "false"); dirty = true; }
   function hereFix(g) { const [x, y] = toMap(g.coords.latitude, g.coords.longitude); $("here").classList.remove("wait");
     if (x < 0 || x > W || y < 0 || y > Hm) { const d = Math.hypot(x - Math.min(W, Math.max(0, x)), y - Math.min(Hm, Math.max(0, y))) / 1609.34; hereOff(); say(`You're ${d < 10 ? d.toFixed(1) : Math.round(d)} miles off this map. Your dot shows up once you're on it.`); return; }
     if (!me) { const c = document.createElement("canvas"); c.width = c.height = 64; const k = c.getContext("2d"); k.beginPath(); k.arc(32, 32, 26, 0, 7); k.fillStyle = "#fff"; k.fill(); k.beginPath(); k.arc(32, 32, 19, 0, 7); k.fillStyle = "#1a7cff"; k.fill();
@@ -987,16 +993,84 @@ async function main() {
       const rg = new THREE.BufferGeometry(); rg.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(150), 3)); const ix = []; for (let q = 0; q < 48; q++) ix.push(0, q + 2, q + 1); rg.setIndex(ix);
       const ring = new THREE.Mesh(rg, new THREE.MeshBasicMaterial({ fog: false, color: 0x1a7cff, transparent: true, opacity: 0.28, depthTest: false, side: THREE.DoubleSide })); ring.renderOrder = 11; ring.frustumCulled = false; scene.add(ring, dot); me = { dot, ring }; }
     meAt = [x, y, Math.min(200, Math.max(2, g.coords.accuracy || 10))]; me.dot.visible = me.ring.visible = true; placeMe();
+    if (phone.on && (meFirst || phone.follow)) { if (meFirst) say(`You're here, give or take ${Math.round(meAt[2] * 3.281)} ft.`); meFirst = false; standAtMe(); }
     if (meFirst) { meFirst = false; const t = w3(x, y), q = t.clone().add(new THREE.Vector3(0, 70, 55)); fly(q, t, 1500); say(`You're here, give or take ${Math.round(meAt[2] * 3.281)} ft.`); }
     if (pinAtFix) placeAt(x, y); }
   $("here").addEventListener("click", () => { if (meWatch !== null) { hereOff(); return; }
     if (!navigator.geolocation) { say("This browser can't share your location."); return; } mapTouched(); meFirst = true; $("here").classList.add("wait"); $("here").setAttribute("aria-pressed", "true");
     meWatch = navigator.geolocation.watchPosition(hereFix, err => { if (err.code === 1) { hereOff(); say("Location is turned off for this page. Allow it in your browser's settings for this site, then tap again."); } else if (!meAt) say("Still looking for GPS. It works best under open sky."); }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 }); });
+  // ---- look around with the phone: the view turns and tilts as the phone does, like holding up a window onto the map.
+  // Two readings are combined. The motion sensors give a smooth attitude whose north is arbitrary; the compass gives a rough, jumpy
+  // north. phone.off, the turn from the first to the second, follows the compass slowly, so the view stays steady. A sideways drag
+  // adds phone.trim on top. Everything stays in this page. iPhones ask permission, and only from inside a tap.
+  // Both kinds of phone measure from magnetic north, which here is 13.4 degrees west of true north (World Magnetic Model 2025, for
+  // 2027; it shrinks by 0.07 a year). The map's grid takes 0.1 off that.
+  const MOTION_OFF = "This device isn't sharing its motion with the page. In your browser's settings for this site, allow motion sensors, then try again.";
+  const RAD = Math.PI / 180, MAG = 13.3 * RAD, UP = new THREE.Vector3(0, 1, 0), BACK = new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2);
+  const wrap = a => a - Math.round(a / (2 * Math.PI)) * 2 * Math.PI, yawOf = q => new THREE.Euler().setFromQuaternion(q, "YXZ").y;
+  // the browser's three angles as the attitude of a camera looking out of the phone's back, held upright (x east, y up, z south)
+  const attitude = e => new THREE.Quaternion().setFromEuler(new THREE.Euler(e.beta * RAD, (e.alpha || 0) * RAD, -(e.gamma || 0) * RAD, "YXZ")).multiply(BACK);
+  const screenTurn = () => (screen.orientation && typeof screen.orientation.angle === "number" ? screen.orientation.angle : window.orientation || 0) * RAD;
+  function northIs(off) {  // one compass reading: the turn it asks for. Quick to settle at first, then slow; slower still once the view was lined up by hand
+    const now = performance.now(), dt = Math.min(0.5, (now - phone.offAt) / 1000); phone.offAt = now;
+    if (phone.off === null) { phone.off = off; phone.since = now; return; }
+    phone.off += wrap(off - phone.off) * (1 - Math.exp(-dt / (phone.trimmed ? 40 : now - phone.since < 1500 ? 0.3 : 4))); }
+  function onTilt(e) { if (e.beta === null || e.beta === undefined) return;
+    const h = e.webkitCompassHeading; if (e.absolute && typeof h !== "number") { onTiltNorth(e); return; }
+    if (!phone.motion) phone.off = null; phone.motion = true; phone.at = attitude(e);  // from here on the smooth reading is used
+    if (typeof h !== "number" || h < 0 || !(e.webkitCompassAccuracy >= 0)) return;
+    // an iPhone's heading is for the phone's top edge. It is used only while the top edge and the back camera point the same way over the ground
+    const t = new THREE.Vector3(0, 1, 0).applyQuaternion(phone.at), b = new THREE.Vector3(0, 0, -1).applyQuaternion(phone.at), T = Math.hypot(t.x, t.z), B = Math.hypot(b.x, b.z);
+    if (T > 0.2 && B > 0.2 && (t.x * b.x + t.z * b.z) / (T * B) > 0.9) northIs(Math.atan2(t.x, -t.z) - h * RAD + MAG); }
+  function onTiltNorth(e) { if (e.beta === null || e.beta === undefined || e.alpha === null) return; const q = attitude(e);  // Android: a second attitude, measured from north
+    if (!phone.motion) { phone.at = q; phone.off = MAG; return; }
+    const d = q.multiply(phone.at.clone().invert()); northIs(2 * Math.atan2(d.y, d.w) + MAG); }
+  function phoneBar() { $("lookBar").hidden = !phone.on; $("tilt").setAttribute("aria-pressed", phone.on); $("lookBar").querySelector("[data-p=me]").setAttribute("aria-pressed", !!phone.follow);
+    if (me && meAt) me.dot.visible = me.ring.visible = !phone.follow; }  // standing on the dot, its ring would only tint the ground
+  async function stayAwake() { try { const l = await navigator.wakeLock.request("screen"); if (phone.on) phone.lock = l; else l.release(); } catch (err) {} }  // nobody touches the screen in this mode, so it would go dark
+  function standAt(x, y) { const p = w3(Math.max(1, Math.min(W - 1, x)), Math.max(1, Math.min(Hm - 1, y)), EYE + 0.1); fly(p, p.clone().add(new THREE.Vector3(-Math.sin(look.yaw), 0, -Math.cos(look.yaw))), 1200); phone.fly = anim; }
+  function standBy(hit) { let o = hit.object; while (o && o !== bldGroup) o = o.parent; const p = hit.point.clone();  // at a tapped spot, or 8 m in front of a tapped building
+    if (o) { const d = camera.position.clone().sub(p); d.y = 0; if (d.lengthSq() > 0.01) p.add(d.setLength(8)); } phone.follow = null; phoneBar(); standAt(p.x + W / 2, Hm - (p.z + Hm / 2)); }
+  function standAtMe() { const [x, y] = meAt, d = Math.hypot(camera.position.x + W / 2 - x, Hm / 2 - camera.position.z - y); phone.follow = [x, y]; phoneBar(); if (d > 40 || aboveGround() > 6) standAt(x, y); }
+  async function startPhone() { const ask = DeviceOrientationEvent.requestPermission; phone.on = true; phone.at = null; phone.t0 = 0; let ok = true;
+    if (typeof ask === "function") try { ok = await ask.call(DeviceOrientationEvent, true) === "granted"; } catch (err) { ok = false; }
+    if (!phone.on) return; if (!ok) { phone.on = false; phoneBar(); say(iOS ? "Motion is turned off for this page. Close the map completely, open it again, tap the phone button, then tap Allow." : MOTION_OFF); return; }
+    Object.assign(phone, { live: false, motion: false, at: null, off: null, offAt: 0, turn: null, trim: 0, trimmed: false, follow: null, fly: null, t0: performance.now(), drawn: new THREE.Quaternion() });
+    addEventListener("deviceorientation", onTilt); addEventListener("deviceorientationabsolute", onTiltNorth);
+    closeAll(); closeHelp(); stopPlacing(); stopOrbit(); offerOrbit(null); phoneBar(); stayAwake(); }
+  function firstSpot() { if (walk) return;  // where to stand: here if the dot is on; the patio from high over the whole property; else the spot in the middle of the screen
+    if (meAt) { standAtMe(); return; } const a = aboveGround(); if (a < 6) return;
+    if (a > 400 && hb) { VIEWS.find(v => v.name === "From the fire pit patio").go(); phone.fly = anim; return; }
+    const h = hitAt(0, 0); if (h) standBy(h); else standAt(camera.position.x + W / 2, Hm / 2 - camera.position.z); }
+  function stopPhone() { if (!phone.on) return; phone.on = false; phone.follow = null; removeEventListener("deviceorientation", onTilt); removeEventListener("deviceorientationabsolute", onTiltNorth);
+    if (phone.live) phone.roll = new THREE.Euler().setFromQuaternion(phone.q, "YXZ").z; phone.live = false; if (phone.lock) { phone.lock.release().catch(() => {}); phone.lock = null; } roofsBack(); phoneBar(); busy(); }
+  // a building's model is left out while you stand inside it, so the view from indoors is of the land
+  const roofs = () => bldGroup.children.filter(o => /^(House|Barn|Cabin)/.test(o.name)), roofsBack = () => { for (const o of roofs()) o.visible = true; };
+  function roofsOff() { const p = camera.position, down = new THREE.Raycaster(new THREE.Vector3(p.x, p.y + 60, p.z), new THREE.Vector3(0, -1, 0), 0, 59.5);
+    for (const o of roofs()) { o.visible = true; o.updateMatrixWorld(); const v = !down.intersectObject(o, true).length; if (o.visible !== v) o.visible = v; } }
+  function phoneStep(now, dt) {
+    const want = !phone.live ? 45 : camera.aspect < 1 ? 65 : 50;  // wider than the map's own view, nearer to what the eye takes in
+    if (Math.abs(camera.fov - want) > 0.01) { const f = camera.fov + (want - camera.fov) * (1 - Math.exp(-dt / 0.25)); camera.fov = Math.abs(f - want) < 0.05 ? want : f; camera.updateProjectionMatrix(); pinLayout(); busy(); }
+    if (!phone.on) { if (phone.roll) { phone.roll = Math.abs(phone.roll) < 0.002 ? 0 : phone.roll * Math.exp(-dt / 0.15); busy(); } return; }
+    if (!phone.at) { if (phone.t0 && now - phone.t0 > 3000) { stopPhone(); say(MOTION_OFF); } return; }
+    if (!phone.live) { phone.live = true; phone.q.copy(camera.quaternion); phone.t1 = now; phone.turn = wrap(look.yaw - yawOf(phone.at)); firstSpot(); say("Hold your phone up and turn around. Double-tap a spot to stand there. If the direction is off, drag sideways to line it up."); }
+    if (phone.off !== null) phone.turn += wrap(phone.off - phone.turn) * (1 - Math.exp(-dt / 0.3));
+    const q = new THREE.Quaternion().setFromAxisAngle(UP, phone.turn + phone.trim).multiply(phone.at).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -screenTurn()));
+    phone.q.slerp(q, 1 - Math.exp(-dt / (now - phone.t1 < 1000 ? 0.2 : 0.045)));  // takes the shake of a hand out
+    const e = new THREE.Euler().setFromQuaternion(phone.q, "YXZ"); look.pitch = e.x; if (Math.cos(e.x) > 0.1) look.yaw = e.y;
+    if (phone.q.angleTo(phone.drawn) > 0.003) { phone.drawn.copy(phone.q); busy(); }
+    if (anim && anim !== phone.fly || walk) { if (phone.follow) { phone.follow = null; phoneBar(); } }
+    else if (phone.follow && !anim) { const t = w3(phone.follow[0], phone.follow[1], EYE + 0.1), p = camera.position; if (p.distanceTo(t) > 0.05) { p.lerp(t, 1 - Math.exp(-dt / 0.8)); busy(); } }  // walks along with the dot
+    if (now - (phone.roofAt || 0) > 250) { phone.roofAt = now; roofsOff(); } }
+  $("tilt").hidden = !canTilt; $("tilt").addEventListener("click", () => { if (phone.on) stopPhone(); else startPhone(); });
+  $("lookBar").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; if (b.dataset.p === "stop") { stopPhone(); return; }
+    if (meAt) standAtMe(); else if (meWatch === null) $("here").click(); });
+  document.addEventListener("visibilitychange", () => { if (!phone.on || document.hidden) return; phone.off = null; stayAwake(); });  // the smooth reading may have started over, so north is found again
   // compass: the needle points north on the screen; a tap turns the view to face north
-  $("compass").addEventListener("click", () => { mapTouched(); const p = camera.position.clone(); fly(p, p.clone().add(new THREE.Vector3(0, Math.tan(look.pitch) * 100, -100)), 700); });
+  $("compass").addEventListener("click", () => { mapTouched(); if (phone.on) { phone.trim = 0; phone.trimmed = false; say("Back to the direction your phone's compass gives."); return; } const p = camera.position.clone(); fly(p, p.clone().add(new THREE.Vector3(0, Math.tan(look.pitch) * 100, -100)), 700); });
   // place names that would cover a more important one fade out (House first, then Barn, Cabin and the foundation)
   const pinOrder = () => pinGroup.children.slice().sort((a, b) => RANK(a.userData.pl.name) - RANK(b.userData.pl.name));
-  const pinScale = () => { const H = el.clientHeight; return 0.42 * H / (Math.max(500, H) * 2 * Math.tan(camera.fov * Math.PI / 360)); };  // screen pixels per pixel of a label's picture
+  const pinScale = () => { const H = el.clientHeight; return 0.42 * H / (Math.max(500, H) * 2 * Math.tan(Math.PI / 8)); };  // screen pixels per pixel of a label's picture
   function pinFade() { const H = el.clientHeight, Wd = el.clientWidth, s = pinScale(), taken = []; camera.updateMatrixWorld();
     const run = (sp, lo, hi) => { v3.copy(sp.position).project(camera); const x = (v3.x + 1) / 2 * Wd, y = (1 - v3.y) / 2 * H, w = sp.userData.w * s;
       const r = [x - w / 2, y - hi * s, x + w / 2, y - lo * s], hit = taken.some(q => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1]);
@@ -1012,7 +1086,7 @@ async function main() {
   const STEPS = iOS ? ["Open this page in Safari.", "Tap Share, the square with an arrow pointing up. On newer iPhones it's under the ••• button.", "Scroll down and tap Add to Home Screen, then Add."]
     : android ? ["Tap the ⋮ menu at the top right. If this page opened inside another app, choose Open in Chrome first.", "Tap Add to Home screen or Install app.", "Tap Install."] : ["Look for the install icon at the right end of the address bar, or open the browser's menu.", "Choose Install Maple Chase."];
   function helpMain() { $("help").innerHTML = `<b>Moving around</b><ul>${HELP.map(([a, b]) => `<li>${a}<span>${b}</span></li>`).join("")}</ul>
-    <div class="lab" style="margin-bottom:10px">Name the trails with the pencil under Features. Drop pins with notes and photos under Places.</div>
+    <div class="lab" style="margin-bottom:10px">Name the trails with the pencil under Features. Drop pins with notes and photos under Places.${canTilt ? " Tap the phone at the upper right to look around by moving your phone." : ""}</div>
     <div class="two">${installed() ? "" : `<button data-h="install">Save to home screen</button>`}<button data-h="reset">Reset to defaults</button></div><button class="ok">Got it</button>`; }
   function helpSteps() { $("help").innerHTML = `<b>Save to home screen</b><ol id="steps">${STEPS.map(t => `<li>${t}</li>`).join("")}</ol><button class="ok">Got it</button>`; }
   helpMain();
@@ -1135,7 +1209,7 @@ async function main() {
   for (const ev of ["click", "input", "change", "pointerdown"]) document.addEventListener(ev, redraw, true);
   addEventListener("resize", redraw);
   renderer.setAnimationLoop(now => { const dt = Math.min(0.1, (now - (lastT || now)) / 1000); lastT = now;
-    if (anim) { anim(now); busy(); } keyMove(dt); coast(dt); walkStep(dt); applyLook(); wxStep(now); if (lowNow && now > busyUntil) { lowRes(false); dirty = true; }
+    if (anim) { anim(now); busy(); } keyMove(dt); coast(dt); walkStep(dt); phoneStep(now, dt); applyLook(); wxStep(now); if (lowNow && now > busyUntil) { lowRes(false); dirty = true; }
     if (now - lastLOD > 250) { lastLOD = now; updateLOD(); }
     if (dirty || now < busyUntil || now - lastDraw > 400) { pinFade(); if (!strips.map.hidden && !$("map").querySelector("[data-of=height]").hidden && document.activeElement !== $("alt")) syncSliders(); if (stake.visible) stake.rotation.y = Math.atan2(camera.position.x - stake.position.x, camera.position.z - stake.position.z); $("needle").setAttribute("transform", `rotate(${look.yaw * 180 / Math.PI})`); renderer.render(scene, camera); lastDraw = now; dirty = false; } });
   $("load").remove(); wxLoad();

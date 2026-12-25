@@ -48,6 +48,12 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 #here{position:fixed;right:var(--r);top:calc(var(--top) + 54px);width:44px;height:44px;border-radius:50%;background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(6px);display:grid;place-items:center}
 #here svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
 #here[aria-pressed=true]{color:#4da3ff;border-color:#4da3ff}#here.wait svg{animation:wait 1s ease-in-out infinite alternate}@keyframes wait{to{opacity:.3}}
+/* looking around by moving the phone: a button under the GPS one, and a bar like the trail walk's */
+#tilt{position:fixed;right:var(--r);top:calc(var(--top) + 108px);width:44px;height:44px;border-radius:50%;background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(6px);display:grid;place-items:center}
+#tilt[hidden]{display:none}#tilt svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}#tilt[aria-pressed=true]{color:var(--acc);border-color:var(--acc)}
+#lookBar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--bot) + 80px);display:flex;align-items:center;gap:4px;background:var(--panel);border:1px solid var(--acc);border-radius:24px;padding:3px 5px 3px 16px;backdrop-filter:blur(6px);font-size:14px;white-space:nowrap}
+#lookBar[hidden],:is(#walk,#help,#facts,#wxCard,#placing,#pin):not([hidden])~#lookBar{display:none}.strip:not([hidden])~#lookBar{visibility:hidden}
+#lookBar b{margin-right:6px}#lookBar button{min-width:42px;height:42px;border-radius:21px;padding:0 12px}#lookBar [data-p=me][aria-pressed=true]{color:#4da3ff}
 #load{position:fixed;inset:0;display:grid;place-items:center;background:var(--bg);z-index:9;text-align:center;padding:24px}
 #bar{width:220px;height:6px;border-radius:3px;background:var(--line);margin:14px auto 0;overflow:hidden}#bar i{display:block;height:100%;width:0;background:var(--acc)}
 .lab{color:var(--mute);font-size:13px}
@@ -126,7 +132,7 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 #placing{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--bot) + 80px);width:max-content;max-width:calc(100% - 20px);background:var(--panel);border:1px solid var(--acc);border-radius:20px;padding:10px 14px;backdrop-filter:blur(6px);font-size:14px;text-align:center}#placing .acts button{white-space:nowrap;padding:0 16px;flex:1 0 auto}
 .card.add{border-color:var(--acc);color:var(--acc)}.card i{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--acc);margin-right:8px}
 @media(max-height:560px){:is(#facts,#wxCard){max-height:calc(100% - 20px);bottom:10px;z-index:6}.tray[data-of=trails],.tray[data-of=lines]{top:auto;transform:none;bottom:-156px}.tray[data-of=lines]{bottom:-104px}}
-@media(max-height:560px){#here{top:var(--top);right:calc(var(--r) + 54px)}}
+@media(max-height:560px){#here,#tilt{top:var(--top);right:calc(var(--r) + 54px)}#tilt{right:calc(var(--r) + 108px)}}
 @media(prefers-reduced-motion:reduce){.strip,.switch i,.switch i:after{transition:none}}
 </style>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;700&display=swap">
@@ -137,6 +143,7 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 <button id="wx" hidden></button>
 <button id="compass" aria-label="Turn to face north"><svg viewBox="-15 -15 30 30" aria-hidden="true"><g id="needle"><path d="M0 -12 L4 0 L-4 0Z" fill="#ff5a4a"/><path d="M0 12 L4 0 L-4 0Z" fill="#cfd3d1"/></g></svg></button>
 <button id="here" aria-label="Show where I am" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M12 2v3.5M12 18.5V22M2 12h3.5M18.5 12H22"/></svg></button>
+<button id="tilt" aria-label="Look around by moving your phone" aria-pressed="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="4.5" width="8" height="15" rx="1.8"/><path d="M4.500 8.500C3 10.500 3 13.500 4.500 15.500M19.500 8.500c1.500 2 1.500 5 0 7"/></svg></button>
 <div id="ground" class="strip" aria-label="Map picture" hidden></div>
 <div id="map" class="strip" aria-label="Map features" hidden></div>
 <div id="places" class="strip" aria-label="Places" hidden></div>
@@ -148,6 +155,7 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 <div id="wxCard" role="dialog" aria-label="Weather" hidden></div>
 <div id="placing" hidden></div>
 <div id="pin" role="dialog" aria-label="Pin" hidden></div>
+<div id="lookBar" hidden><b>Look around</b><button data-p="me" aria-pressed="false">Where I am</button><button data-p="stop" aria-label="Stop looking around">✕</button></div>
 <form id="edit" autocomplete="off" hidden></form>
 <button id="big" aria-label="Close the photo" hidden></button>
 <nav id="dock">
@@ -158,6 +166,6 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 <div id="load"><div><b>Loading the map</b><div id="bar"><i></i></div><div class="lab" id="lt">Starting</div></div></div>
 <script src="vendor/three.min.js"></script>
 <script src="weather.js?v=20261225d"></script>
-<script src="viewer.js?v=20261225d"></script>
+<script src="viewer.js?v=20261225e"></script>
 </body>
 </html>
