@@ -79,7 +79,7 @@ async function main() {
   const sun = new THREE.DirectionalLight(0xffffff, 0.5); sun.position.set(-1, 1.2, -1); scene.add(sun);
   // ---- weather (weather.js has the readings; wxApply below turns them into these) ----
   // snowUp: metres of snow lying on the ground picture, 0 when there is none, the weather is switched off or the lidar picture is chosen
-  let snowUp = 0; const wxU = { uTime: { value: 0 }, uShade: { value: 0 }, uTint: { value: new THREE.Color(1, 1, 1) }, uFresh: { value: 0 }, uBare: { value: 0 }, uFog: { value: 0 }, uFogC: { value: new THREE.Color(0.8, 0.84, 0.87) } };
+  let snowUp = 0; const wxU = { uTime: { value: 0 }, uShade: { value: 0 }, uDull: { value: 0 }, uTint: { value: new THREE.Color(1, 1, 1) }, uFresh: { value: 0 }, uBare: { value: 0 }, uFog: { value: 0 }, uFogC: { value: new THREE.Color(0.8, 0.84, 0.87) } };
   scene.fog = new THREE.FogExp2(0xd0d6da, 0);  // always there, so switching fog on never rebuilds the materials
   const NOISE = `float wxH(vec2 p) { p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
     float wxN(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(wxH(i), wxH(i + vec2(1.0, 0.0)), f.x), mix(wxH(i + vec2(0.0, 1.0)), wxH(i + vec2(1.0, 1.0)), f.x), f.y); }
@@ -87,9 +87,9 @@ async function main() {
     float wxCloud(vec2 p, float t) { return smoothstep(0.44, 0.58, wxF(p / 330.0 + t * vec2(0.012, 0.005))); }
 `;
   // cloud shadows sliding over the land on a partly cloudy day
-  function weathered(mat) { mat.onBeforeCompile = sh => { sh.uniforms.uTime = wxU.uTime; sh.uniforms.uShade = wxU.uShade;
+  function weathered(mat) { mat.onBeforeCompile = sh => { sh.uniforms.uTime = wxU.uTime; sh.uniforms.uShade = wxU.uShade; sh.uniforms.uDull = wxU.uDull;
       sh.vertexShader = "varying vec2 vWx;\n" + sh.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\n vWx = position.xz;");
-      sh.fragmentShader = "uniform float uTime, uShade; varying vec2 vWx;\n" + NOISE + sh.fragmentShader.replace("#include <map_fragment>", "#include <map_fragment>\n if (uShade > 0.0) diffuseColor.rgb *= 1.0 - uShade * wxCloud(vWx, uTime);"); }; return mat; }
+      sh.fragmentShader = "uniform float uTime, uShade, uDull; varying vec2 vWx;\n" + NOISE + sh.fragmentShader.replace("#include <map_fragment>", "#include <map_fragment>\n if (uShade > 0.0) diffuseColor.rgb *= 1.0 - uShade * wxCloud(vWx, uTime);\n diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1))), uDull);"); }; return mat; }
   const aniso = renderer.capabilities.getMaxAnisotropy();
   const P = (x, n, z) => [x - W / 2, z, n - Hm / 2];  // map metres to scene: x east, y up, z south
 
@@ -251,14 +251,14 @@ async function main() {
 
   // ---- tree tops: a see-through surface above the ground (2023 first-return lidar, 1 m) ----
   // One load only: on a slow phone every slider step used to start its own load, each adding a tree layer the slider could no longer reach.
-  const skyU = { uZen: { value: new THREE.Color(0.40, 0.60, 0.82) }, uHor: { value: new THREE.Color(0.83, 0.88, 0.90) }, uCloudC: { value: new THREE.Color(1, 1, 1) }, uSunD: { value: new THREE.Vector3(0, 1, 0) }, uSunA: { value: 0 }, uCover: { value: 0 }, uNight: { value: 0 } };
+  const skyU = { uZen: { value: new THREE.Color(0.40, 0.60, 0.82) }, uHor: { value: new THREE.Color(0.83, 0.88, 0.90) }, uCloudC: { value: new THREE.Color(1, 1, 1) }, uSunD: { value: new THREE.Vector3(0, 1, 0) }, uSunA: { value: 0 }, uCover: { value: 0 }, uNight: { value: 0 }, uBelow: { value: 0 } };
   // a daylight sky when you are down near the ground, fading to the dark table the model sits on as you rise (full below 30 m, gone by 110 m)
   { const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
     const u = { uInv: { value: new THREE.Matrix4() }, uT: { value: 0 }, uTime: wxU.uTime, ...skyU }, sky = new THREE.Mesh(geo, new THREE.ShaderMaterial({ uniforms: u, depthTest: false, depthWrite: false,
       vertexShader: `uniform mat4 uInv; varying vec3 vDir; void main() { gl_Position = vec4(position.xy, 0.5, 1.0); vDir = (uInv * vec4(position.xy, 1.0, 1.0)).xyz; }`,
-      fragmentShader: `uniform float uT, uTime, uCover, uNight, uSunA; uniform vec3 uZen, uHor, uCloudC, uSunD; varying vec3 vDir;
+      fragmentShader: `uniform float uT, uTime, uCover, uNight, uSunA, uBelow; uniform vec3 uZen, uHor, uCloudC, uSunD; varying vec3 vDir;
         ${NOISE}
-        void main() { vec3 d = normalize(vDir); float h = d.y; vec3 c = mix(uHor, uZen, pow(clamp(h * 1.15, 0.0, 1.0), 0.6));
+        void main() { vec3 d = normalize(vDir); float h = d.y; vec3 c = mix(uHor, uZen, pow(clamp(h * 1.15, 0.0, 1.0), 0.6)); c *= 1.0 - uBelow * 0.5 * smoothstep(0.0, -0.75, h);
           if (uT > 0.0) {
             float a = max(0.0, dot(d, uSunD)); c += vec3(1.0, 0.86, 0.62) * uSunA * (0.9 * smoothstep(0.99955, 0.9998, a) + 0.35 * pow(a, 90.0) + 0.12 * pow(a, 8.0));
             if (h > 0.0) { vec2 q = d.xz / (h + 0.16);
@@ -268,7 +268,8 @@ async function main() {
           gl_FragColor = vec4(mix(vec3(0.0627, 0.0745, 0.0784), c, uT), 1.0); }` }));
     sky.frustumCulled = false; sky.renderOrder = -1000; const rot = new THREE.Matrix4();
     sky.onBeforeRender = (r, sc, cam) => { const q = cam.position, x = Math.min(W, Math.max(0, q.x + W / 2)), n = Math.min(Hm, Math.max(0, q.z + Hm / 2)), t = Math.min(1, Math.max(0, (110 - (q.y - gAt(x, n) * state.exag)) / 80));
-      u.uT.value = t * t * (3 - 2 * t); rot.extractRotation(cam.matrixWorld); u.uInv.value.multiplyMatrices(rot, cam.projectionMatrixInverse); sky.material.uniformsNeedUpdate = true; };
+      u.uT.value = Math.max(t * t * (3 - 2 * t), skyU.uBelow.value);  // with the weather on, its sky is behind the map at every height
+      rot.extractRotation(cam.matrixWorld); u.uInv.value.multiplyMatrices(rot, cam.projectionMatrixInverse); sky.material.uniformsNeedUpdate = true; };
     scene.add(sky); }
   // ---- trees: stacked leafy disks ----
   // trees.bin (trees.py): 48 bytes a tree, cut out of the 2023 canopy height model (35 cm). Each tree is three disks (a hardwood), four
@@ -771,7 +772,7 @@ async function main() {
       `<button class="tog" data-k="possible" aria-pressed="${state.layers.possible}"><i class="sw" style="background:${dashSw("rgb(214,182,255)", 3, 4)}"></i>Possible trail<span class="mi">${miles("possible trail")}</span></button></div>`,
     lines: `<div class="stack">` + LINES.map(([k, t, c]) => `<button class="tog" data-k="${k}" aria-pressed="${state.layers[k]}"><i class="sw" style="background:${c}"></i>${t}</button>`).join("") + `</div>`,
     veg: slider("tr", "Trees", 0, 100, 5) + slider("sc", "Shrubs", 0, 100, 5), hills: slider("ex", "Hills", 0, 3, 0.25), height: slider("alt", "Height", 0.3, 3.5, 0.01) };
-  $("ground").innerHTML = `<div class="bubbles">` + GNAMES.map(([k, t, im]) => `<button data-gr="${k}" aria-pressed="${k === ground}"><img src="${im}" alt="">${t}</button>`).join("") + `</div>`;
+  $("ground").innerHTML = `<div class="bubbles">` + GNAMES.map(([k, t, im]) => `<button data-gr="${k}" aria-pressed="${k === ground}"><img src="${im}" alt="">${t}</button>`).join("") + `</div><button class="switch" id="wxSet" role="switch" aria-checked="${settings.weather}"><span>Show weather on map</span><i></i></button>`;
   $("map").innerHTML = Object.keys(ICON).map(k => `<div class="slot"><button class="ico" data-tray="${k}" aria-label="${LABEL[k]}" aria-expanded="false"><svg viewBox="0 0 24 24">${ICON[k]}</svg></button><div class="tray" data-of="${k}" hidden>${TRAY[k]}</div></div>`).join("");
   function tray(k) { for (const t of $("map").querySelectorAll(".tray")) { t.hidden = t.dataset.of !== k; t.previousSibling.setAttribute("aria-expanded", t.dataset.of === k); }
     if (k === "height") syncSliders(); }
@@ -785,6 +786,7 @@ async function main() {
     if (b.dataset.walk) { closeAll(); startWalk(b.dataset.walk); return; }
     if (b.dataset.t) { trailOff[b.dataset.t] = !trailOff[b.dataset.t]; b.setAttribute("aria-pressed", !trailOff[b.dataset.t]); saveSettings(); repaint(); } });
   $("ground").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return;
+    if (b.id === "wxSet") { settings.weather = !settings.weather; saveSettings(); wxApply(); return; }
     { closeAll(); const g = b.dataset.gr; if (g === ground) return;
       for (const x of $("ground").querySelectorAll("[data-gr]")) x.setAttribute("aria-pressed", x === b);
       $("res").textContent = "Loading the " + b.textContent.toLowerCase() + " picture…";
@@ -1038,18 +1040,18 @@ async function main() {
         void main() { vec3 vel = ${rain ? "vec3(uWind.x, -9.0 - 2.0 * drop.w, uWind.y)" : "vec3(uWind.x, -1.0 - 0.7 * drop.w, uWind.y)"}, p = drop.xyz + vel * uTime;
           ${rain ? "" : "p.xz += 0.5 * vec2(sin(uTime * (0.7 + drop.w) + drop.x * 9.0), cos(uTime * (0.6 + drop.w) + drop.z * 7.0));"}
           vec3 o = mod(p - cameraPosition, ${B}.0) - ${B / 2}.0; vec4 c = viewMatrix * vec4(cameraPosition + o, 1.0); float z = max(0.1, -c.z);
-          ${rain ? "vec3 t = normalize((viewMatrix * vec4(vel, 0.0)).xyz); vec2 n = normalize(vec2(-t.y, t.x) + 1e-4); float w = max(0.007, z * uPx * 0.9); c.xyz += t * side.y * 0.30; c.xy += n * side.x * w;"
+          ${rain ? "vec3 t = normalize((viewMatrix * vec4(vel, 0.0)).xyz); vec2 n = normalize(vec2(-t.y, t.x) + 1e-4); float w = max(0.007, z * uPx * 1.1); c.xyz += t * side.y * 0.30; c.xy += n * side.x * w;"
             : "c.xy += side * max(0.022 + 0.03 * drop.w, z * uPx * 1.3);"}
           vS = side; vA = smoothstep(${B / 2}.0, ${B / 3 | 0}.0, length(o)) * smoothstep(0.8, 2.5, z) * step(fract(drop.w * 7.0 + drop.x), uAmt); gl_Position = vA > 0.0 ? projectionMatrix * c : vec4(2.0, 2.0, 2.0, 1.0); }`,
-      fragmentShader: `uniform vec3 uCol; varying vec2 vS; varying float vA; void main() { float a = ${rain ? "(1.0 - abs(vS.y)) * 0.8" : "smoothstep(1.0, 0.35, length(vS)) * 0.95"}; gl_FragColor = vec4(uCol, a * vA); }` }));
+      fragmentShader: `uniform vec3 uCol; varying vec2 vS; varying float vA; void main() { float a = ${rain ? "(1.0 - abs(vS.y)) * 0.9" : "smoothstep(1.0, 0.35, length(vS)) * 0.95"}; gl_FragColor = vec4(uCol, a * vA); }` }));
     m.frustumCulled = false; m.renderOrder = 5; flakes.add(m); return m; }
   let rainMesh = null, snowMesh = null;
   const lum = (r, g, b) => new THREE.Color(r, g, b), mix3 = (a, b, t) => a.clone().lerp(b, Math.min(1, Math.max(0, t))), step3 = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
   const wxOn = () => settings.weather && !!wx;
   function wxLight() {  // the light and the sky, from the sun's real place; checked again every few minutes
-    const on = wxOn(), base = { hemi: 0.75, sun: 0.5, dir: [-1, 1.2, -1], sc: lum(1, 1, 1), hc: lum(1, 1, 1), gc: new THREE.Color(0x404040), zen: lum(0.40, 0.60, 0.82), hor: lum(0.83, 0.88, 0.90) }; let L_ = base, cover = 0, night = 0, sunA = 0, shade = 0, fog = 0, sd = new THREE.Vector3(0, 1, 0), tint = lum(1, 1, 1), cc = lum(1, 1, 1);
+    const on = wxOn(), base = { hemi: 0.75, sun: 0.5, dir: [-1, 1.2, -1], sc: lum(1, 1, 1), hc: lum(1, 1, 1), gc: new THREE.Color(0x404040), zen: lum(0.40, 0.60, 0.82), hor: lum(0.83, 0.88, 0.90) }; let L_ = base, cover = 0, night = 0, sunA = 0, shade = 0, fog = 0, sd = new THREE.Vector3(0, 1, 0), tint = lum(1, 1, 1), dullness = 0, cc = lum(1, 1, 1);
     if (on) { const s = Weather.sunAt(wx.sample ? wx.at : Date.now()), deg = s.up * 57.3, day = step3(-7, 6, deg), low = 1 - step3(4, 22, deg), dull = wx.kind === "sun" ? 0 : wx.kind === "partly" ? 0.18 : 0.6 + 0.4 * wx.strength;
-      night = 1 - day; cover = wx.kind === "sun" ? Math.min(0.2, wx.cloud) : wx.kind === "partly" ? 0.5 : 1; const el = Math.max(night > 0.5 ? 0.7 : 0.42, s.up), b = night > 0.5 ? -2.3 : s.bearing;  // after dark a dim moonlight comes from the north-west, kept bright enough to read the trails by
+      dullness = dull; night = 1 - day; cover = wx.kind === "sun" ? Math.min(0.2, wx.cloud) : wx.kind === "partly" ? 0.5 : 1; const el = Math.max(night > 0.5 ? 0.7 : 0.42, s.up), b = night > 0.5 ? -2.3 : s.bearing;  // after dark a dim moonlight comes from the north-west, kept bright enough to read the trails by
       sd.set(Math.sin(s.bearing) * Math.cos(s.up), Math.sin(s.up), -Math.cos(s.bearing) * Math.cos(s.up)); sunA = day * (1 - step3(0.1, 0.9, dull));
       const warm = mix3(lum(1, 0.97, 0.90), lum(1, 0.72, 0.45), low * day), snowDim = snowUp ? 0.86 : 1;
       L_ = { dir: [Math.sin(b) * Math.cos(el), Math.sin(el), -Math.cos(b) * Math.cos(el)], sun: (0.62 * (1 - 0.8 * dull) * day + 0.24 * night) * snowDim, sc: mix3(warm, lum(0.62, 0.74, 1), night),
@@ -1060,13 +1062,13 @@ async function main() {
       if (wx.kind === "storm") tint.multiplyScalar(0.8);
       fog = wx.kind === "fog" ? 0.95 : wx.kind === "rain" || wx.kind === "storm" ? 0.30 * wx.strength : wx.kind === "snow" ? 0.45 * wx.strength : 0; }
     hemi.intensity = L_.hemi; hemi.color.copy(L_.hc); hemi.groundColor.copy(L_.gc); sun.intensity = L_.sun; sun.color.copy(L_.sc); sun.position.set(...L_.dir);
-    skyU.uZen.value.copy(L_.zen); skyU.uHor.value.copy(L_.hor); skyU.uCloudC.value.copy(cc); skyU.uSunD.value.copy(sd); skyU.uSunA.value = sunA; skyU.uCover.value = cover; skyU.uNight.value = night;
+    skyU.uZen.value.copy(L_.zen); skyU.uHor.value.copy(L_.hor); skyU.uCloudC.value.copy(cc); skyU.uSunD.value.copy(sd); skyU.uSunA.value = sunA; skyU.uCover.value = cover; skyU.uNight.value = night; skyU.uBelow.value = on ? 1 : 0; wxU.uDull.value = on ? 0.2 * dullness * (1 - night) : 0;
     wxU.uShade.value = shade; wxU.uTint.value.copy(tint); wxFogAmt = fog; fogDay.copy(L_.hor); for (const m of bldGroup.children) if (!m.userData.glb) for (const q of [].concat(m.material)) q.color.copy(tint);
     fallU.uCol.value.copy(mix3(wx && wx.kind === "snow" ? lum(1, 1, 1) : lum(0.80, 0.86, 0.92), lum(0.55, 0.63, 0.82), night)); dirty = true; }
-  let wxFogAmt = 0; const fogDay = lum(0.8, 0.84, 0.87), TABLE = lum(0.0627, 0.0745, 0.0784);
+  let wxFogAmt = 0; const fogDay = lum(0.8, 0.84, 0.87);
   function wxFog() {  // thicker near the ground; from high up it is a thin veil over the model instead of a white-out
     if (!wxFogAmt) { scene.fog.density = wxU.uFog.value = 0; return; } const a = aboveGround(), near = Math.min(1, Math.max(0, (110 - a) / 80)), d = wxFogAmt * (0.0055 * near + (1 - near) * 0.55 / Math.max(260, a * 1.6));
-    scene.fog.density = wxU.uFog.value = d; scene.fog.color.copy(mix3(mix3(TABLE, fogDay, 0.62), fogDay, near)); wxU.uFogC.value.copy(scene.fog.color); }
+    scene.fog.density = wxU.uFog.value = d; scene.fog.color.copy(fogDay); wxU.uFogC.value.copy(scene.fog.color); }
   function wxSnow() {  // lays the snow, or takes it off; only when the depth on the map really changes
     const up = wxOn() && ground !== "lidar" && wx.depth >= 0.1 ? Math.round(wx.depth * 10) / 393.7 : 0, leafOff = (d => d < 505 || d > 1031)((t => (t.getMonth() + 1) * 100 + t.getDate())(new Date(wx ? wx.at : Date.now())));
     wxU.uBare.value = wxOn() && leafOff ? 1 : 0; wxU.uFresh.value = up && wx.temp <= 36 ? Math.min(1, wx.new48 / 3) * (wx.temp <= 32 ? 1 : 0.5) : 0; roofSnow.value = wxU.uFresh.value;
@@ -1074,16 +1076,17 @@ async function main() {
     if (up && !woods) loadWoods().then(() => { if (!snowUp || !woods) return; snowWhole(); for (const t of tiles) if (t.fine) { t.fine.up = -1; fineHeights(t); } repaint(); dirty = true; }); }
   function wxApply() {
     const on = wxOn(), kind = on ? wx.kind : ""; wxSnow(); wxLight();
-    const wet = kind === "rain" || kind === "storm", snowing = kind === "snow"; if (wet && !rainMesh) rainMesh = fallMesh(4500, true); if (snowing && !snowMesh) snowMesh = fallMesh(4200, false);
+    const wet = kind === "rain" || kind === "storm", snowing = kind === "snow"; if (wet && !rainMesh) rainMesh = fallMesh(9000, true); if (snowing && !snowMesh) snowMesh = fallMesh(4200, false);
     if (rainMesh) rainMesh.visible = wet; if (snowMesh) snowMesh.visible = snowing; flakes.visible = wet || snowing; wxFall.value = 0; fallU.uTime.value = 0;
     if (on && wx.from !== null) { const a = wx.from * Math.PI / 180, v = Math.min(snowing ? 2.2 : 4, (wx.wind || 0) * 0.447 * (snowing ? 0.35 : 0.45)); fallU.uWind.value.set(-Math.sin(a) * v, Math.cos(a) * v); }
     wxTell(); dirty = true; }
-  // moving weather keeps the picture redrawing, so it runs at 30 frames a second and settles a minute after the last touch, to spare the battery
+  // moving weather keeps the picture redrawing: 30 frames a second, and 15 once nobody has touched the map for a minute, to spare the battery
   let wxTouched = 0, wxDrawn = 0, wxWas = 0; for (const ev of ["pointerdown", "pointermove", "wheel", "keydown"]) document.addEventListener(ev, () => { wxTouched = performance.now(); }, { capture: true, passive: true });
   const still = matchMedia("(prefers-reduced-motion: reduce)");
   function wxStep(now) { const dt = Math.min(0.25, (now - (wxWas || now)) / 1000); wxWas = now; wxFog(); if (!wxOn()) return; const falling = flakes.visible, moving = falling || wxU.uShade.value > 0 || (skyU.uCover.value > 0.1 && aboveGround() < 110); if (!moving) return;
-    const full = wx.strength, live = !still.matches && now - wxTouched < 60000; fallU.uPx.value = perPx(); if (still.matches) { wxFall.value = full * 0.6; return; }
-    const want = live ? full : 0, was = wxFall.value; if (falling) wxFall.value += Math.max(-dt * 0.5, Math.min(dt * 0.5, want - was)); if (live || wxFall.value > 0.001) { wxU.uTime.value += dt; fallU.uTime.value += dt; if (now - wxDrawn > 32) { wxDrawn = now; dirty = true; } } }
+    const full = 0.35 + 0.65 * wx.strength, idle = now - wxTouched > 60000;  // even a light drizzle has to be seen
+    fallU.uPx.value = perPx(); if (still.matches) { wxFall.value = full * 0.6; return; }
+    const want = full, was = wxFall.value; if (falling) wxFall.value += Math.max(-dt * 0.5, Math.min(dt * 0.5, want - was)); wxU.uTime.value += dt; fallU.uTime.value += dt; if (now - wxDrawn > (idle ? 65 : 32)) { wxDrawn = now; dirty = true; } }
 
   // the snow stake: a measuring board in the yard, marked in inches from the ground up, so the snow line on it is the depth. Only there when there is snow.
   function placeStake() { const inch = snowUp * 39.37; stake.visible = inch >= 0.1; const b = $("places").querySelector("[data-stake]"); if (b) b.hidden = !stake.visible; if (!stake.visible) return;
@@ -1105,7 +1108,7 @@ async function main() {
   let wxFailed = false; const wxRow = (a, v) => v ? `<div><dt>${a}</dt><dd>${v}</dd></div>` : "";
   function wxTell() { const b = $("wx"), svg = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${WICON[k]}</svg>`; b.hidden = !wx && !wxFailed; if (!wx) { b.innerHTML = svg("cloud") + "<span>No weather right now</span>"; b.setAttribute("aria-label", "Weather is not available"); }
     else { const icon = wx.kind === "sun" && darkOut() ? "moon" : wx.kind; b.innerHTML = svg(icon) + `<span>${wx.sample ? "Sample · " : ""}${deg(wx.temp)} ${esc(wx.words)}${hasSnow() ? ` · ${inches(wx.depth).replace("Under", "under")} snow` : ""}</span>`; b.setAttribute("aria-label", "Weather details"); b.classList.toggle("off", !settings.weather); }
-    const sw = `<button class="switch" role="switch" aria-checked="${settings.weather}"><span>Show it on the map</span><i></i></button>`;
+    const sw = settings.weather ? "" : `<p style="margin-top:0">The weather is turned off on the map. The switch is under Map.</p>`; $("wxSet").setAttribute("aria-checked", settings.weather);
     $("wxCard").innerHTML = `<button class="x" aria-label="Close">✕</button><h2>${wx ? (wx.sample ? "Sample weather" : "Weather now") : "Weather"}</h2><div class="in">` + (!wx ? `<p style="margin-top:0">The weather didn't load. It needs an internet connection, and the map tries again every few minutes.</p>` :
       sw + (hasSnow() ? wxSnowRows() + wxNow() : wxNow() + wxSnowRows()) +
       (settings.weather && ground === "lidar" && hasSnow() ? `<p>Snow isn't drawn on the lidar picture, which shows bare earth. Choose a photo under Map to see it.</p>` : "") +
@@ -1115,7 +1118,7 @@ async function main() {
   function wxNow() { return `<h3>Conditions</h3><dl>${wxRow("Sky", esc(wx.words))}${wxRow("Temperature", deg(wx.temp) + "F")}${wx.feels !== null && Math.abs(wx.feels - wx.temp) >= 2 ? wxRow("Feels like", deg(wx.feels) + "F") : ""}${wx.wind !== null ? wxRow("Wind", wx.wind < 1 ? "Calm" : `${Math.round(wx.wind)} mph${wx.from !== null ? " from the " + BEAR[Math.round(wx.from / 45) % 8] : ""}`) : ""}${wx.gust !== null && wx.gust > wx.wind + 5 ? wxRow("Gusts", Math.round(wx.gust) + " mph") : ""}${wx.humid !== null ? wxRow("Humidity", Math.round(wx.humid) + "%") : ""}</dl>`; }
   function wxSnowRows() { return (snowy() ? `<h3>Snow</h3><dl>${wxRow("On the ground", inches(wx.depth))}${wx.new24 === null ? "" : wxRow("New in 24 hours", inches(wx.new24)) + wxRow("New in 48 hours", inches(wx.new48))}</dl>` : "") + (snowUp ? `<button class="wide" data-w="stake">See the depth on the snow stake</button>` : ""); }
   $("wx").addEventListener("click", () => { const open = $("wxCard").hidden; closeHelp(); if (!open) return; closeAll(); stopPlacing(); endWalk(); offerOrbit(null); wxTell(); $("wxCard").hidden = false; });
-  $("wxCard").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; if (b.classList.contains("x")) closeHelp(); else if (b.classList.contains("switch")) { settings.weather = !settings.weather; saveSettings(); wxApply(); $("wxCard").querySelector(".switch").focus(); } else if (b.dataset.w === "stake") { closeHelp(); goStake(); } });
+  $("wxCard").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; if (b.classList.contains("x")) closeHelp(); else if (b.dataset.w === "stake") { closeHelp(); goStake(); } });
   async function wxLoad() { wxAsked = Date.now(); const s = Weather.sample(), r = s || await Weather.load().catch(() => null); if (r) { wx = r; wxFailed = false; } else if (!wx || Date.now() - wx.at > Weather.STALE) { wx = null; wxFailed = true; }
     if ($("wxCard").hidden) wxApply(); else { const y = $("wxCard").querySelector(".in").scrollTop; wxApply(); $("wxCard").querySelector(".in").scrollTop = y; } }
   // again every 15 minutes while the page is open, and on coming back to it; every 3 after a miss. The sun moves on its own between readings.

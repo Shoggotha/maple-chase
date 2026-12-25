@@ -61,6 +61,7 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .strip{position:fixed;display:flex;transition:transform .2s ease,opacity .2s}
 .strip[hidden]{display:flex;opacity:0;pointer-events:none}
 #ground{left:50%;transform:translateX(-50%);bottom:calc(var(--bot) + 82px);background:var(--panel);border:1px solid var(--line);border-radius:28px;padding:9px 12px;backdrop-filter:blur(6px)}
+#ground{flex-direction:column;gap:6px}#ground .switch{border-top:1px solid var(--line);padding:4px 4px 0}
 #ground[hidden]{transform:translate(-50%,24px)}
 #ground .bubbles{gap:12px}#ground .bubbles button{width:60px;font-size:12px}#ground .bubbles img{width:54px;height:54px}
 #map{right:var(--r);bottom:calc(var(--bot) + 82px);flex-direction:column;gap:8px}
@@ -156,7 +157,7 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 </nav>
 <div id="load"><div><b>Loading the map</b><div id="bar"><i></i></div><div class="lab" id="lt">Starting</div></div></div>
 <script src="vendor/three.min.js"></script>
-<script src="weather.js?v=20261225a"></script>
-<script src="viewer.js?v=20261225a"></script>
+<script src="weather.js?v=20261225b"></script>
+<script src="viewer.js?v=20261225b"></script>
 </body>
 </html>
