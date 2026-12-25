@@ -29,12 +29,19 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .chip b{font-size:15px;display:block}.chip span{color:var(--mute);font-size:12px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #helpBtn{flex:none;width:32px;height:32px;border-radius:50%;border:1px solid var(--line);color:var(--mute);font-weight:700}
 #factBtn{flex:none;width:32px;height:32px;border-radius:50%;border:1px solid var(--line);color:var(--mute);font-weight:700;margin-right:-4px}
-#facts{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--bot) + 80px);width:min(380px,calc(100% - 20px));max-height:calc(100% - 215px);display:flex;flex-direction:column;background:rgba(16,19,20,.94);border:1px solid var(--line);border-radius:16px;backdrop-filter:blur(8px);font-size:14px;z-index:4}
-#facts[hidden]{display:none}#facts h2{margin:0;padding:14px 56px 10px 18px;font-size:17px}#facts .x{position:absolute;right:8px;top:6px;width:40px;height:40px;border-radius:50%}
-#facts .in{overflow-y:auto;padding:0 18px 16px;touch-action:pan-y;overscroll-behavior:contain}#facts .in *{touch-action:pan-y}
-#facts h3{margin:14px 0 2px;font-size:12px;font-weight:700;color:var(--acc)}#facts .in h3:first-child{margin-top:0}
-#facts dl{margin:0}#facts dl div{display:flex;justify-content:space-between;gap:16px;padding:6px 0;border-bottom:1px solid var(--line)}#facts dt{color:var(--mute)}#facts dt.sub{padding-left:14px}#facts dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
-#facts p{margin:12px 0 0;color:var(--mute);font-size:12px;line-height:1.5}
+:is(#facts,#wxCard){position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--bot) + 80px);width:min(380px,calc(100% - 20px));max-height:calc(100% - 215px);display:flex;flex-direction:column;background:rgba(16,19,20,.94);border:1px solid var(--line);border-radius:16px;backdrop-filter:blur(8px);font-size:14px;z-index:4}
+:is(#facts,#wxCard)[hidden]{display:none}:is(#facts,#wxCard) h2{margin:0;padding:14px 56px 10px 18px;font-size:17px}:is(#facts,#wxCard) .x{position:absolute;right:8px;top:6px;width:40px;height:40px;border-radius:50%}
+:is(#facts,#wxCard) .in{overflow-y:auto;padding:0 18px 16px;touch-action:pan-y;overscroll-behavior:contain}:is(#facts,#wxCard) .in *{touch-action:pan-y}
+:is(#facts,#wxCard) h3{margin:14px 0 2px;font-size:12px;font-weight:700;color:var(--acc)}:is(#facts,#wxCard) .in h3:first-child{margin-top:0}
+:is(#facts,#wxCard) dl{margin:0}:is(#facts,#wxCard) dl div{display:flex;justify-content:space-between;gap:16px;padding:6px 0;border-bottom:1px solid var(--line)}:is(#facts,#wxCard) dt{color:var(--mute)}:is(#facts,#wxCard) dt.sub{padding-left:14px}:is(#facts,#wxCard) dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+:is(#facts,#wxCard) p{margin:12px 0 0;color:var(--mute);font-size:12px;line-height:1.5}
+/* weather: a button under the title, a card like the property's */
+#wx{position:fixed;left:var(--l);top:calc(var(--top) + 60px);min-height:40px;max-width:calc(100% - 84px);padding:0 14px 0 10px;border-radius:20px;background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(6px);display:flex;align-items:center;gap:8px;font-size:14px;font-variant-numeric:tabular-nums}
+#wx[hidden]{display:none}#wx svg{flex:none;width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}#wx span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#wx.off{color:var(--mute)}
+#wxCard a{color:inherit}#wxCard .in>:first-child{margin-top:0}
+.switch{display:flex;width:100%;min-height:44px;align-items:center;justify-content:space-between;font-size:14px}.switch i{width:44px;height:26px;border-radius:13px;background:rgba(255,255,255,.2);position:relative;transition:background .15s}.switch i:after{content:"";position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;background:var(--ink);transition:transform .15s}
+.switch[aria-checked=true] i{background:var(--acc)}.switch[aria-checked=true] i:after{transform:translateX(18px);background:#111}
+.wide{width:100%;min-height:42px;margin-top:12px;border-radius:21px;border:1px solid var(--line);font-size:14px}
 .tog .mi{margin-left:auto;padding-left:6px;color:var(--mute);font-size:12px;font-variant-numeric:tabular-nums}
 #compass{position:fixed;right:var(--r);top:var(--top);width:44px;height:44px;border-radius:50%;background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(6px);display:grid;place-items:center}
 #compass svg{width:30px;height:30px}
@@ -117,15 +124,16 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 #big{position:fixed;inset:0;z-index:8;background:rgba(0,0,0,.92);display:grid;place-items:center;width:100%}#big img{max-width:100vw;max-height:100vh;max-height:100dvh;object-fit:contain;display:block}
 #placing{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--bot) + 80px);width:max-content;max-width:calc(100% - 20px);background:var(--panel);border:1px solid var(--acc);border-radius:20px;padding:10px 14px;backdrop-filter:blur(6px);font-size:14px;text-align:center}#placing .acts button{white-space:nowrap;padding:0 16px;flex:1 0 auto}
 .card.add{border-color:var(--acc);color:var(--acc)}.card i{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--acc);margin-right:8px}
-@media(max-height:560px){#facts{max-height:calc(100% - 20px);bottom:10px;z-index:6}.tray[data-of=trails],.tray[data-of=lines]{top:auto;transform:none;bottom:-156px}.tray[data-of=lines]{bottom:-104px}}
+@media(max-height:560px){:is(#facts,#wxCard){max-height:calc(100% - 20px);bottom:10px;z-index:6}.tray[data-of=trails],.tray[data-of=lines]{top:auto;transform:none;bottom:-156px}.tray[data-of=lines]{bottom:-104px}}
 @media(max-height:560px){#here{top:var(--top);right:calc(var(--r) + 54px)}}
-@media(prefers-reduced-motion:reduce){.strip{transition:none}}
+@media(prefers-reduced-motion:reduce){.strip,.switch i,.switch i:after{transition:none}}
 </style>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;700&display=swap">
 </head>
 <body>
 <canvas id="c"></canvas>
 <div class="chip"><div><b>Maple Chase</b><span id="res">Windham · Vermont</span></div><button id="factBtn" aria-label="About the property" hidden>i</button><button id="helpBtn" aria-label="How to move around">?</button></div>
+<button id="wx" hidden></button>
 <button id="compass" aria-label="Turn to face north"><svg viewBox="-15 -15 30 30" aria-hidden="true"><g id="needle"><path d="M0 -12 L4 0 L-4 0Z" fill="#ff5a4a"/><path d="M0 12 L4 0 L-4 0Z" fill="#cfd3d1"/></g></svg></button>
 <button id="here" aria-label="Show where I am" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M12 2v3.5M12 18.5V22M2 12h3.5M18.5 12H22"/></svg></button>
 <div id="ground" class="strip" aria-label="Map picture" hidden></div>
@@ -136,6 +144,7 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 <div id="walk" hidden><b></b><button data-w="play" aria-label="Pause"></button><button data-w="speed" aria-label="Walking speed"></button><button data-w="stop" aria-label="End the walk">✕</button></div>
 <div id="help" hidden></div>
 <div id="facts" role="dialog" aria-label="About the property" hidden></div>
+<div id="wxCard" role="dialog" aria-label="Weather" hidden></div>
 <div id="placing" hidden></div>
 <div id="pin" role="dialog" aria-label="Pin" hidden></div>
 <form id="edit" autocomplete="off" hidden></form>
@@ -147,6 +156,7 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 </nav>
 <div id="load"><div><b>Loading the map</b><div id="bar"><i></i></div><div class="lab" id="lt">Starting</div></div></div>
 <script src="vendor/three.min.js"></script>
-<script src="viewer.js?v=20261219t"></script>
+<script src="weather.js?v=20261225a"></script>
+<script src="viewer.js?v=20261225a"></script>
 </body>
 </html>
