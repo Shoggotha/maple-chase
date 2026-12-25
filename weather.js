@@ -47,14 +47,15 @@ const Weather = (() => {
     if (!(m >= 0 && m < 20) || !d) return null; const at = Date.UTC(+d[3], d[1] - 1, +d[2], d[4] % 12 + (d[6] === "P" ? 12 : 0), +d[5]); return Date.now() - at < 48 * 3600e3 ? { inches: m * 39.37, at } : null;
   }
 
-  // the newest readings; without a connection, the last ones saved here if they are under 3 hours old
-  async function load() {
-    const [c, s] = await Promise.allSettled([conditions().catch(backup), noaaSnow()]);
-    if (c.status !== "fulfilled") { try { const o = JSON.parse(localStorage.getItem(KEY)); if (o && Date.now() - o.at < STALE) return finish(o); } catch (e) {} return null; }
-    const r = c.value; if (s.status === "fulfilled" && s.value) r.noaa = s.value; else { try { const o = JSON.parse(localStorage.getItem(KEY)); if (o && o.noaa && Date.now() - o.noaa.at < 36 * 3600e3) r.noaa = o.noaa; } catch (e) {} }
-    if (r.noaa) r.noaa.added = r.since ? r.since(r.noaa.at) : r.noaa.added || 0; delete r.since;  // snow that fell after NOAA's analysis
-    try { localStorage.setItem(KEY, JSON.stringify(r)); } catch (e) {}
-    return finish(r);
+  const kept = () => { try { return JSON.parse(localStorage.getItem(KEY)); } catch (e) { return null; } };
+  // the last readings saved here, if they are under 3 hours old: shown at once while new ones load, and used without a connection
+  function last() { const o = kept(); return o && Date.now() - o.at < STALE ? finish(o) : null; }
+  // the newest readings. NOAA can take ten seconds or more, so show() gets the conditions as soon as they arrive, with the snow depth last known, and load() ends with both
+  async function load(show) {
+    const snow = noaaSnow().catch(() => null), old = kept(); let r;
+    try { r = await conditions().catch(backup); } catch (e) { return last(); }
+    const since = r.since; delete r.since; const lay = n => { if (n) { r.noaa = n; n.added = since ? since(n.at) : n.added || 0; } try { localStorage.setItem(KEY, JSON.stringify(r)); } catch (e) {} return finish(r); };  // added: snow that fell after NOAA's analysis
+    const known = old && old.noaa && Date.now() - old.noaa.at < 36 * 3600e3 ? old.noaa : null, first = lay(known); if (show) show(first); return lay(await snow || known);
   }
   function finish(r) { return { ...r, ...look(r.code), depth: r.noaa ? r.noaa.inches + (r.noaa.added || 0) : r.model, source: r.noaa ? "noaa" : r.model === null ? null : "model" }; }
 
@@ -73,5 +74,5 @@ const Weather = (() => {
     const ra = Math.atan2(Math.cos(e) * Math.sin(l), Math.cos(l)), dec = Math.asin(Math.sin(e) * Math.sin(l)), ha = (((18.697374558 + 24.06570982441908 * d) * 15 + LON) * R) - ra, la = LAT * R;
     return { up: Math.asin(Math.sin(la) * Math.sin(dec) + Math.cos(la) * Math.cos(dec) * Math.cos(ha)), bearing: Math.atan2(-Math.sin(ha), Math.tan(dec) * Math.cos(la) - Math.sin(la) * Math.cos(ha)) };
   }
-  return { load, sample, sunAt, STALE };
+  return { load, last, sample, sunAt, STALE };
 })();

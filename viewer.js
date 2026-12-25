@@ -1074,10 +1074,11 @@ async function main() {
     wxU.uBare.value = wxOn() && leafOff ? 1 : 0; wxU.uFresh.value = up && wx.temp <= 36 ? Math.min(1, wx.new48 / 3) * (wx.temp <= 32 ? 1 : 0.5) : 0; roofSnow.value = wxU.uFresh.value;
     if (up === snowUp) return; const lift = up - snowUp; snowUp = up; if (up) snowWhole(); camera.position.y += lift; coarseHeights(); for (const t of tiles) if (t.fine) fineHeights(t); placeMe(); pinLayout(); placeStake(); repaint();
     if (up && !woods) loadWoods().then(() => { if (!snowUp || !woods) return; snowWhole(); for (const t of tiles) if (t.fine) { t.fine.up = -1; fineHeights(t); } repaint(); dirty = true; }); }
+  let wxKind = "";
   function wxApply() {
     const on = wxOn(), kind = on ? wx.kind : ""; wxSnow(); wxLight();
     const wet = kind === "rain" || kind === "storm", snowing = kind === "snow"; if (wet && !rainMesh) rainMesh = fallMesh(9000, true); if (snowing && !snowMesh) snowMesh = fallMesh(4200, false);
-    if (rainMesh) rainMesh.visible = wet; if (snowMesh) snowMesh.visible = snowing; flakes.visible = wet || snowing; wxFall.value = 0; fallU.uTime.value = 0;
+    if (rainMesh) rainMesh.visible = wet; if (snowMesh) snowMesh.visible = snowing; flakes.visible = wet || snowing; if (kind !== wxKind) { wxKind = kind; wxFall.value = 0; }
     if (on && wx.from !== null) { const a = wx.from * Math.PI / 180, v = Math.min(snowing ? 2.2 : 4, (wx.wind || 0) * 0.447 * (snowing ? 0.35 : 0.45)); fallU.uWind.value.set(-Math.sin(a) * v, Math.cos(a) * v); }
     wxTell(); dirty = true; }
   // moving weather keeps the picture redrawing: 30 frames a second, and 15 once nobody has touched the map for a minute, to spare the battery
@@ -1119,8 +1120,10 @@ async function main() {
   function wxSnowRows() { return (snowy() ? `<h3>Snow</h3><dl>${wxRow("On the ground", inches(wx.depth))}${wx.new24 === null ? "" : wxRow("New in 24 hours", inches(wx.new24)) + wxRow("New in 48 hours", inches(wx.new48))}</dl>` : "") + (snowUp ? `<button class="wide" data-w="stake">See the depth on the snow stake</button>` : ""); }
   $("wx").addEventListener("click", () => { const open = $("wxCard").hidden; closeHelp(); if (!open) return; closeAll(); stopPlacing(); endWalk(); offerOrbit(null); wxTell(); $("wxCard").hidden = false; });
   $("wxCard").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; if (b.classList.contains("x")) closeHelp(); else if (b.dataset.w === "stake") { closeHelp(); goStake(); } });
-  async function wxLoad() { wxAsked = Date.now(); const s = Weather.sample(), r = s || await Weather.load().catch(() => null); if (r) { wx = r; wxFailed = false; } else if (!wx || Date.now() - wx.at > Weather.STALE) { wx = null; wxFailed = true; }
-    if ($("wxCard").hidden) wxApply(); else { const y = $("wxCard").querySelector(".in").scrollTop; wxApply(); $("wxCard").querySelector(".in").scrollTop = y; } }
+  async function wxLoad() { wxAsked = Date.now(); const s = Weather.sample(), put = r => { wx = r; wxFailed = false; wxShow(); }; if (!s && !wx) { const l = Weather.last(); if (l) put(l); else { $("wx").hidden = false; $("wx").textContent = "Checking the weather…"; } }
+    const r = s || await Weather.load(put).catch(() => null); if (r) { wx = r; wxFailed = false; } else if (!wx || Date.now() - wx.at > Weather.STALE) { wx = null; wxFailed = true; }
+    wxShow(); }
+  function wxShow() { if ($("wxCard").hidden) wxApply(); else { const y = $("wxCard").querySelector(".in").scrollTop; wxApply(); $("wxCard").querySelector(".in").scrollTop = y; } }
   // again every 15 minutes while the page is open, and on coming back to it; every 3 after a miss. The sun moves on its own between readings.
   setInterval(() => { if (document.hidden) return; if (Date.now() - wxAsked > (wxFailed ? 3 : 15) * 60e3) wxLoad(); else if (wxOn() && !wx.sample) wxLight(); }, 60e3);
   document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - wxAsked > 15 * 60e3) wxLoad(); });
