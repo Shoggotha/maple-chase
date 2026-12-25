@@ -37,7 +37,7 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 :is(#facts,#wxCard) p{margin:12px 0 0;color:var(--mute);font-size:12px;line-height:1.5}
 /* weather: a button under the title, a card like the property's */
 #wx{position:fixed;left:var(--l);top:calc(var(--top) + 60px);min-height:40px;max-width:calc(100% - 84px);padding:0 14px 0 10px;border-radius:20px;background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(6px);display:flex;align-items:center;gap:8px;font-size:14px;font-variant-numeric:tabular-nums}
-#wx[hidden]{display:none}#wx svg{flex:none;width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}#wx span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#wx.off{color:var(--mute)}
+#wx[hidden]{display:none}#wx svg{flex:none;width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}#wx span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #wxCard a{color:inherit}#wxCard .in>:first-child{margin-top:0}
 .switch{display:flex;width:100%;min-height:44px;align-items:center;justify-content:space-between;font-size:14px}.switch i{width:44px;height:26px;border-radius:13px;background:rgba(255,255,255,.2);position:relative;transition:background .15s}.switch i:after{content:"";position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;background:var(--ink);transition:transform .15s}
 .switch[aria-checked=true] i{background:var(--acc)}.switch[aria-checked=true] i:after{transform:translateX(18px);background:#111}
@@ -157,7 +157,7 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 </nav>
 <div id="load"><div><b>Loading the map</b><div id="bar"><i></i></div><div class="lab" id="lt">Starting</div></div></div>
 <script src="vendor/three.min.js"></script>
-<script src="weather.js?v=20261225c"></script>
-<script src="viewer.js?v=20261225c"></script>
+<script src="weather.js?v=20261225d"></script>
+<script src="viewer.js?v=20261225d"></script>
 </body>
 </html>
