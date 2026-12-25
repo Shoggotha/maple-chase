@@ -13,7 +13,7 @@ document.addEventListener("dblclick", e => e.preventDefault());
 { const vv = window.visualViewport, vp = document.querySelector("meta[name=viewport]"), full = vp.content; let t = 0;
   const unzoom = () => { clearTimeout(t); t = setTimeout(() => { if (vv.scale < 1.02) return; vp.content = full.replace("initial-scale=1,", "initial-scale=1,minimum-scale=1,"); setTimeout(() => { vp.content = full; scrollTo(0, 0); }, 60); }, 250); };
   if (vv) { vv.addEventListener("resize", unzoom); unzoom(); } }
-const REQUEST_URL = "";  // where requests are saved: the web app address of requests/Code.gs. While it is empty the request button is left out
+const REQUEST_URL = "https://script.google.com/macros/s/AKfycbxGYSQWiOKLNfcAJwu_4UWcBZuxQH77hIMkjDcryzkegN8lJ3Q68OldT7rR26ulaWS8QQ/exec";  // where requests are saved: the web app address of requests/Code.gs. While it is empty the request button is left out
 const TEX_W = 2240, TEX_H = 4096, CELL = 0.35;
 const PLACES = [];
 // settings: a first visit starts from these defaults (summer photo, every trail, the property line, no place names, hills
