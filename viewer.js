@@ -13,6 +13,7 @@ document.addEventListener("dblclick", e => e.preventDefault());
 { const vv = window.visualViewport, vp = document.querySelector("meta[name=viewport]"), full = vp.content; let t = 0;
   const unzoom = () => { clearTimeout(t); t = setTimeout(() => { if (vv.scale < 1.02) return; vp.content = full.replace("initial-scale=1,", "initial-scale=1,minimum-scale=1,"); setTimeout(() => { vp.content = full; scrollTo(0, 0); }, 60); }, 250); };
   if (vv) { vv.addEventListener("resize", unzoom); unzoom(); } }
+const REQUEST_URL = "";  // where requests are saved: the web app address of requests/Code.gs. While it is empty the request button is left out
 const TEX_W = 2240, TEX_H = 4096, CELL = 0.35;
 const PLACES = [];
 // settings: a first visit starts from these defaults (summer photo, every trail, the property line, no place names, hills
@@ -888,7 +889,7 @@ async function main() {
   const keepNote = () => iOS && !installed() ? `<p class="lab">On an iPhone, save this map to the home screen first (under ?) and write there. Safari can clear what's saved here if you don't visit for a week.</p>` : "";
   const kept = () => { try { navigator.storage.persist().catch(() => {}); } catch (err) {} };
   let editing = null, draft = null;
-  function openEdit(html, save, cancel) { if (editing) editing.cancel(); closeAll(); closeHelp(); offerOrbit(null); $("edit").innerHTML = html + keepNote() + `<div class="acts"><button type="button" data-e="no">Cancel</button><button class="yes">Save</button></div>`; $("edit").hidden = false; editing = { save, cancel: cancel || (() => {}) }; }
+  function openEdit(html, save, cancel, yes) { if (editing) editing.cancel(); closeAll(); closeHelp(); offerOrbit(null); $("edit").innerHTML = html + (yes ? "" : keepNote()) + `<div class="acts"><button type="button" data-e="no">Cancel</button><button class="yes">${yes || "Save"}</button></div>`; $("edit").hidden = false; editing = { save, cancel: cancel || (() => {}) }; }
   function closeEdit() { if (document.activeElement) document.activeElement.blur(); $("edit").hidden = true; $("edit").innerHTML = ""; editing = null; scrollTo(0, 0); }
   $("edit").addEventListener("submit", async e => { e.preventDefault(); const w = editing; if (!w || w.busy) return; w.busy = true; let ok = false; try { ok = await w.save(); } catch (err) { say("This browser wouldn't save that. Private browsing or a full phone can cause it."); } w.busy = false; if (ok && editing === w) closeEdit(); });
   $("edit").addEventListener("click", e => { const b = e.target.closest("[data-e]"); if (!b || !editing) return; if (b.dataset.e === "no") { const w = editing; closeEdit(); w.cancel(); } });
@@ -896,6 +897,21 @@ async function main() {
       const v = $("nameIn").value.trim(), was = names[n]; if (v) names[n] = v; else delete names[n];
       try { localStorage.setItem("mc-names", JSON.stringify(names)); } catch (err) { if (was) names[n] = was; else delete names[n]; throw err; }
       nameRows(); kept(); show("map", true); return true; }, () => show("map", true)); $("nameIn").focus(); }
+
+  // ---- a request for a change to this map, saved as a ticket in the owner's Google Sheet by requests/Code.gs. The words stay in this browser
+  // until the sheet has answered, so a lost signal or a closed page doesn't lose them. The id lets the sheet drop a second copy of the same request.
+  let asked = {}; try { asked = JSON.parse(localStorage.getItem("mc-request") || "{}") || {}; } catch (err) {}
+  function keepAsked() { try { localStorage.setItem("mc-request", JSON.stringify(asked)); } catch (err) {} }
+  function openRequest() { openEdit(`<h2>Request a change or addition</h2><textarea id="askT" rows="5" maxlength="1000" placeholder="What should the map do differently?" aria-label="Your request">${esc(asked.text || "")}</textarea><input type="text" id="askN" maxlength="40" autocomplete="name" placeholder="Your name (optional)" aria-label="Your name, optional" value="${esc(asked.from || "")}"><p class="lab" id="askS" role="status">Sent with your screen size.</p>`, sendRequest, null, "Send");
+    $("edit").oninput = () => { if (!$("askT")) return; const text = $("askT").value, from = $("askN").value; if (text !== asked.text) asked.id = ""; asked = { ...asked, text, from }; keepAsked(); }; $("askT").focus(); }
+  async function sendRequest() { const note = t => { if ($("askS")) $("askS").textContent = t; }, yes = $("edit").querySelector(".yes"), text = $("askT").value.trim(), from = $("askN").value.trim();
+    if (text.length < 3) { note("Write your request first."); $("askT").focus(); return false; }
+    asked = { text, from, id: asked.id || Date.now().toString(36) + Math.random().toString(36).slice(2, 10).padEnd(8, "0") }; keepAsked(); const id = asked.id;
+    const stop = new AbortController(), late = setTimeout(() => stop.abort(), 25000); const hold = on => { for (const f of [$("askT"), $("askN")]) if (f) f.readOnly = on; yes.disabled = on; yes.textContent = on ? "Sending…" : "Send"; }; hold(true); let a = null;
+    // sent as plain text because the script can't answer the permission check browsers make before sending JSON to another site
+    try { const r = await fetch(REQUEST_URL, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify({ id, text, from, screen: `${innerWidth} x ${innerHeight}, ${touch ? "touch" : "mouse"}` }), signal: stop.signal }); a = await r.json(); } catch (err) {} finally { clearTimeout(late); }
+    if (a && a.ok) { if (asked.id === id) { asked = { from }; keepAsked(); } if ($("askT")) say(`Request ${a.ticket} saved. Thank you.`); return true; }
+    if (yes.isConnected) { hold(false); note(a && a.why === "full" ? "Too many requests today. Yours is kept here to send tomorrow." : "That didn't send. Your words are kept here, so try again when you have a signal."); } return false; }
 
   const pinDB = new Promise((yes, no) => { const r = indexedDB.open("maple-chase", 1); r.onupgradeneeded = () => r.result.createObjectStore("pins", { keyPath: "id" }); r.onsuccess = () => yes(r.result); r.onerror = () => no(r.error); }); pinDB.catch(() => {});
   const pinStore = async (mode, f) => { const db = await pinDB; return new Promise((yes, no) => { const t = db.transaction("pins", mode), r = f(t.objectStore("pins")); t.oncomplete = () => yes(r.result); t.onerror = t.onabort = () => no(t.error); }); };
@@ -1093,7 +1109,8 @@ async function main() {
   function closeHelp() { $("help").hidden = true; $("facts").hidden = $("wxCard").hidden = true; closePin(); }
   // the property in figures, from property.json (sections of [label, value, indented?] and source notes). Without that file the i button stays hidden.
   fetch("property.json", { cache: "no-cache" }).then(r => r.ok ? r.json() : null).then(F => { if (!F) return;
-    $("facts").innerHTML = `<button class="x" aria-label="Close">✕</button><h2>${esc(F.title)}</h2><div class="in">${F.sections.map(([h, r]) => `<h3>${esc(h)}</h3><dl>${r.map(([a, b, sub]) => `<div><dt${sub ? ' class="sub"' : ""}>${esc(a)}</dt><dd>${esc(b)}</dd></div>`).join("")}</dl>`).join("")}${F.notes.map(t => `<p>${esc(t)}</p>`).join("")}</div>`;
+    $("facts").innerHTML = `<button class="x" aria-label="Close">✕</button><h2>${esc(F.title)}</h2><div class="in">${F.sections.map(([h, r]) => `<h3>${esc(h)}</h3><dl>${r.map(([a, b, sub]) => `<div><dt${sub ? ' class="sub"' : ""}>${esc(a)}</dt><dd>${esc(b)}</dd></div>`).join("")}</dl>`).join("")}${F.notes.map(t => `<p>${esc(t)}</p>`).join("")}</div>${REQUEST_URL ? `<div class="ask"><button class="wide">Request a change or addition</button></div>` : ""}`;
+    if (REQUEST_URL) $("facts").querySelector(".ask button").addEventListener("click", openRequest);
     $("facts").querySelector(".x").addEventListener("click", closeHelp); $("factBtn").hidden = false; }).catch(() => {});
   $("factBtn").addEventListener("click", () => { const open = $("facts").hidden; closeHelp(); if (!open) return; closeAll(); stopPlacing(); endWalk(); offerOrbit(null); $("facts").hidden = false; $("facts").querySelector(".in").scrollTop = 0; });
   $("help").addEventListener("click", async e => { const b = e.target.closest("button"); if (!b) return; if (b.classList.contains("ok")) { closeHelp(); return; }
