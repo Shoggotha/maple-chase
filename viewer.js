@@ -16,7 +16,7 @@ document.addEventListener("dblclick", e => e.preventDefault());
 const TEX_W = 2240, TEX_H = 4096, CELL = 0.35;
 const PLACES = [];
 // settings: a first visit starts from these defaults (summer photo, every trail, the property line, no place names, hills
-// at their true height, trees off). Every change after that is saved in this browser and comes back on the next visit.
+// at their true height, trees off, weather off). Every change after that is saved in this browser and comes back on the next visit.
 const DEFAULTS = { ground: "u", exag: 1, treeOp: 0, trailOff: {},
   layers: { trails: true, possible: true, walls: false, streams: false, property: true, contours: false, pins: false, mine: true, buildings: true } };
 let saved = {}; try { saved = JSON.parse(localStorage.getItem("mc-settings") || "{}") || {}; } catch (e) {}
@@ -26,8 +26,9 @@ const state = { exag: 1, treeOp: typeof saved.treeOp === "number" ? saved.treeOp
   layers: { ...DEFAULTS.layers, mask: true } };
 for (const k in DEFAULTS.layers) if (saved.layers && typeof saved.layers[k] === "boolean") state.layers[k] = saved.layers[k];
 const wantExag = typeof saved.exag === "number" && (saved.v >= 2 || saved.exag !== 1.5) ? saved.exag : DEFAULTS.exag;  // 1.5 was the default before v 2
-const settings = { ground: saved.ground || DEFAULTS.ground, weather: saved.weather !== false };
-function saveSettings() { try { localStorage.setItem("mc-settings", JSON.stringify({ v: 2, ground: settings.ground, weather: settings.weather, exag: state.exag, treeOp: state.treeOp, scrubOp: state.scrubOp,
+// the weather is drawn only once someone turns it on under Map; a ?weather= sample link always draws it, without changing the saved choice
+const sampleLink = /[?&]weather=/.test(location.search), settings = { ground: saved.ground || DEFAULTS.ground, weather: saved.showWeather === true || sampleLink };
+function saveSettings() { try { localStorage.setItem("mc-settings", JSON.stringify({ v: 2, ground: settings.ground, showWeather: sampleLink ? saved.showWeather === true : settings.weather, exag: state.exag, treeOp: state.treeOp, scrubOp: state.scrubOp,
   trailOff, layers: Object.fromEntries(Object.keys(DEFAULTS.layers).map(k => [k, state.layers[k]])) })); } catch (e) {} }
 
 // uncompressed sizes of the first files, so the loading bar can count them; the weights below are each file's share of the total
@@ -1108,8 +1109,8 @@ async function main() {
   const clock = t => new Date(t).toLocaleString("en-US", { timeZone: "America/New_York", weekday: Date.now() - t > 20 * 3600e3 ? "short" : undefined, hour: "numeric", minute: "2-digit" });
   let wxFailed = false; const wxRow = (a, v) => v ? `<div><dt>${a}</dt><dd>${v}</dd></div>` : "";
   function wxTell() { const b = $("wx"), svg = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${WICON[k]}</svg>`; b.hidden = !wx && !wxFailed; if (!wx) { b.innerHTML = svg("cloud") + "<span>No weather right now</span>"; b.setAttribute("aria-label", "Weather is not available"); }
-    else { const icon = wx.kind === "sun" && darkOut() ? "moon" : wx.kind; b.innerHTML = svg(icon) + `<span>${wx.sample ? "Sample · " : ""}${deg(wx.temp)} ${esc(wx.words)}${hasSnow() ? ` · ${inches(wx.depth).replace("Under", "under")} snow` : ""}</span>`; b.setAttribute("aria-label", "Weather details"); b.classList.toggle("off", !settings.weather); }
-    const sw = settings.weather ? "" : `<p style="margin-top:0">The weather is turned off on the map. The switch is under Map.</p>`; $("wxSet").setAttribute("aria-checked", settings.weather);
+    else { const icon = wx.kind === "sun" && darkOut() ? "moon" : wx.kind; b.innerHTML = svg(icon) + `<span>${wx.sample ? "Sample · " : ""}${deg(wx.temp)} ${esc(wx.words)}${hasSnow() ? ` · ${inches(wx.depth).replace("Under", "under")} snow` : ""}</span>`; b.setAttribute("aria-label", "Weather details"); }
+    const sw = settings.weather ? "" : `<p style="margin-top:0">To see this on the map, turn on Show weather on map under Map.</p>`; $("wxSet").setAttribute("aria-checked", settings.weather);
     $("wxCard").innerHTML = `<button class="x" aria-label="Close">✕</button><h2>${wx ? (wx.sample ? "Sample weather" : "Weather now") : "Weather"}</h2><div class="in">` + (!wx ? `<p style="margin-top:0">The weather didn't load. It needs an internet connection, and the map tries again every few minutes.</p>` :
       sw + (hasSnow() ? wxSnowRows() + wxNow() : wxNow() + wxSnowRows()) +
       (settings.weather && ground === "lidar" && hasSnow() ? `<p>Snow isn't drawn on the lidar picture, which shows bare earth. Choose a photo under Map to see it.</p>` : "") +
